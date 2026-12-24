@@ -1,5 +1,5 @@
-// t4's thread details: a card floating over the terminal's
-// top right, shown by the header's details toggle (shared "t4.details").
+// my-threads' thread details: a card floating over the terminal's
+// top right, shown by the header's details toggle (shared "mt.details").
 // For the shown thread's folder: where it is, open it in your editor, the
 // branch, what changed (click: the right panel's diff), and commit / push /
 // pull request (`git`, `gh`). An example: change EDITOR, the buttons, or
@@ -7,12 +7,12 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, run, shared, setShared, exec, home, layout } from "herdr";
+import { spaces, panes, run, shared, exec, home, layout } from "herdr";
+import { C, R, paint } from "./ui.js";
 
 // The command that opens a folder in your editor.
 const EDITOR = ["code"];
-const C = { text: "#ececee", muted: "#a1a1aa", dim: "#71717a", line: "#26262b", row: "#1b1b1f", add: "#4ade80", del: "#f87171", field: "#0e0e10", accent: "#60a5fa" };
-const I = (name) => `mods/t4-threads/${name}.svg`;
+const I = (name) => `mods/mt-threads/${name}.svg`;
 // Home as ~ (git says C:/Users/x where Windows says C:\Users\x).
 const tilde = (path) => {
   if (!path) return "";
@@ -50,7 +50,7 @@ export default class Details extends View {
     const cwd = this.folder();
     const on = spaces().find((s) => s.active)?.machine;
     const key = JSON.stringify([on ?? null, cwd]);
-    if (shared("t4.details") !== true || !cwd || this.looking) return;
+    if (shared("mt.details") !== true || !cwd || this.looking) return;
     this.loadedFolder = key;
     this.looking = true;
     cx.spawn(async (cx) => {
@@ -125,7 +125,7 @@ export default class Details extends View {
       .px(10)
       .gap(10)
       .items_center()
-      .rounded(8)
+      .rounded(R(8))
       .text_size(13)
       .text_color(C.text)
       .when(Boolean(onClick), (el) => el.cursor_pointer().hover((s) => s.bg(C.row)).on_click(onClick))
@@ -139,7 +139,7 @@ export default class Details extends View {
       .id(id)
       .px(10)
       .py(4)
-      .rounded(7)
+      .rounded(R(7))
       .border_1()
       .border_color(C.line)
       .text_size(12)
@@ -149,14 +149,15 @@ export default class Details extends View {
   }
 
   render(cx) {
-    if (shared("t4.details") !== true) return div();
+    paint();
+    if (shared("mt.details") !== true) return div();
     if (!this.git) this.refresh(cx);
     const g = this.git;
     const cwd = this.folder();
     const on = g?.on ?? spaces().find((s) => s.active)?.machine;
     const changed = g?.root && g.files > 0;
     return v_flex()
-      .id("t4-details")
+      .id("mt-details")
       .w(280)
       .p(6)
       .gap(2)
@@ -214,7 +215,7 @@ export default class Details extends View {
                 .mt(4)
                 .px(10)
                 .py(7)
-                .rounded(8)
+                .rounded(R(8))
                 .border_1()
                 .border_color(this.typing ? C.accent : C.line)
                 .bg(C.field)

@@ -1,0 +1,17 @@
+{
+  "global": {
+    "cmd-shift-n": "mod.open:mt-new"
+  },
+  "layout:my-threads": {
+    "cmd-k": "mod.open:mt-search",
+    "cmd-p": "mod.open:mt-search",
+    "cmd-n": "mod.open:mt-new"
+  },
+  "mod:mt-new": {
+    "cmd-enter": "mt-new.start",
+    "cmd-p": "mt-new.project",
+    "cmd-g": "mt-new.agent",
+    "cmd-b": "mt-new.worktree",
+    "cmd-w": "overlay.close"
+  }
+}

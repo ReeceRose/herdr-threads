@@ -1,7 +1,7 @@
-// t4's top: on the left the brand over the sidebar (the name; the layout
+// my-threads' top: on the left the brand over the sidebar (the name; the layout
 // paints the blue band), in the middle "project / thread" over the
 // terminal (the project is the repo, from git), and on the right three
-// toggles: thread details (the floating card, shared "t4.details"), the
+// toggles: thread details (the floating card, shared "mt.details"), the
 // terminal drawer (shells under the agent: a first one splits in, then
 // zooming the agent hides or shows them), the right panel (the layout's
 // hidden "panel" column); then the window buttons where the system draws
@@ -11,37 +11,13 @@
 
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { spaces, panes, run, theme, shared, props, layout, window as win, setShared, exec } from "herdr";
+import { spaces, panes, run, shared, props, layout, window as win, setShared, exec } from "herdr";
+import { C, R, paint, spaceColor } from "./ui.js";
 
-const I = (name) => `mods/t4-threads/${name}.svg`;
-const C = { text: "#ececee", muted: "#a1a1aa", dim: "#71717a", chip: "#18181b", line: "#1f1f23" };
+const I = (name) => `mods/mt-threads/${name}.svg`;
 
 function own(el) {
   return el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
-}
-
-// Space colors, kept by space id in shared "space.colors": a theme
-// color name ("ansi6") or a picked #rrggbb. A space seen without one gets
-// the theme color fewest spaces use, once; every mod does the same in the
-// same order, so they agree, and adding or renaming spaces moves nothing.
-const PROJECT_COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
-function spaceColors() {
-  const ids = new Set(spaces().map((p) => p.id));
-  const kept = Object.fromEntries(Object.entries(shared("space.colors") ?? {}).filter(([id]) => ids.has(id)));
-  let changed = Object.keys(kept).length !== Object.keys(shared("space.colors") ?? {}).length;
-  for (const p of spaces()) {
-    if (kept[p.id] || p.name === "~") continue;
-    const uses = (c) => Object.values(kept).filter((v) => v === c).length;
-    kept[p.id] = PROJECT_COLORS.reduce((best, c) => (uses(c) < uses(best) ? c : best));
-    changed = true;
-  }
-  if (changed) setShared("space.colors", kept);
-  return kept;
-}
-function spaceColor(t, p) {
-  if (p.name === "~") return t.dim;
-  const c = spaceColors()[p.id] ?? PROJECT_COLORS[0];
-  return c.startsWith("#") ? c : t[c];
 }
 
 // Whether a layout node is shown.
@@ -78,7 +54,7 @@ function button(id, icon, label, onClick, on = false, frame = true) {
       .px(label ? 10 : 7)
       .gap(6)
       .items_center()
-      .rounded(8)
+      .rounded(R(8))
       .when(frame, (el) => el.border_1().border_color(C.line))
       .text_size(13)
       .text_color(on ? C.text : C.muted)
@@ -122,7 +98,7 @@ export default class Head extends View {
       .text_size(16)
       .font_semibold()
       .text_color(C.text)
-      .child(svg("icons/agent.svg").size(16).text_color("#93c5fd"))
+      .child(svg("icons/agent.svg").size(16).text_color(C.accent))
       .child("Herdr")
       ;
   }
@@ -140,7 +116,7 @@ export default class Head extends View {
       .text_size(15)
       .when(Boolean(p), (el) =>
         el
-          .child(div().w(10).h(10).rounded(3).bg(spaceColor(t, p)))
+          .child(div().w(10).h(10).rounded(R(3)).bg(spaceColor(t, p)))
           .child(div().text_color(C.muted).child(this.project(p, cx)))
           .child(div().text_color(C.dim).child("/"))
           .child(div().flex_1().truncate().font_medium().text_color(C.text).child(c?.name ?? "")),
@@ -149,24 +125,25 @@ export default class Head extends View {
       .child(
         h_flex()
           .gap(2)
-          .child(toggle("t4-h-details", "file-text", shared("t4.details") === true, () => setShared("t4.details", shared("t4.details") !== true)))
-          .child(toggle("t4-h-drawer", "panel-bottom", drawer().open, toggleDrawer))
-          .child(toggle("t4-h-panel", "panel-right", shown(layout(), "panel"), () => run("layout.toggle", { id: "panel" }))),
+          .child(toggle("mt-h-details", "file-text", shared("mt.details") === true, () => setShared("mt.details", shared("mt.details") !== true)))
+          .child(toggle("mt-h-drawer", "panel-bottom", drawer().open, toggleDrawer))
+          .child(toggle("mt-h-panel", "panel-right", shown(layout(), "panel"), () => run("layout.toggle", { id: "panel" }))),
       )
       .when(Boolean(w.buttons), (el) =>
         el.child(
           h_flex()
             .pl(8)
             .gap(6)
-            .child(button("t4-h-min", "minus", "", () => run("window.minimize")))
-            .child(button("t4-h-max", "square", "", () => run("window.maximize")))
-            .child(button("t4-h-close", "x", "", () => run("window.close"))),
+            .child(button("mt-h-min", "minus", "", () => run("window.minimize")))
+            .child(button("mt-h-max", "square", "", () => run("window.maximize")))
+            .child(button("mt-h-close", "x", "", () => run("window.close"))),
         ),
       );
   }
 
   render(cx) {
+    const t = paint();
     const w = win() ?? {};
-    return props()?.part === "brand" ? this.brand(w) : this.crumbs(theme(), w, cx);
+    return props()?.part === "brand" ? this.brand(w) : this.crumbs(t, w, cx);
   }
 }

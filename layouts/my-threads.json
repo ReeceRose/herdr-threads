@@ -1,0 +1,249 @@
+{
+  "id": "root",
+  "type": "row",
+  "titlebar": "none",
+  "title": "Threads",
+  "traffic_lights": [18, 17],
+  "theme": "graphite",
+  "colors": {
+    "background": "#09090b",
+    "surface": "#0e0e10",
+    "raised": "#18181b",
+    "hover": "#ffffff0d",
+    "border": "#1f1f23",
+    "accent": "#60a5fa",
+    "foreground": "#ececee",
+    "terminal_foreground": "#e4e4e7",
+    "muted": "#a1a1aa",
+    "dim": "#71717a",
+    "selection": "#1e3a5f",
+    "input": "#2e2e35",
+    "working": "#7dd3fc",
+    "blocked": "#fcd34d",
+    "done": "#6ee7b7"
+  },
+  "options": {
+    "accent": {
+      "kind": "choice",
+      "label": "Accent",
+      "description": "Buttons, matches and the header band. Theme uses the theme's own.",
+      "default": "theme",
+      "choices": [
+        {
+          "value": "theme",
+          "label": "Theme"
+        },
+        {
+          "value": "blue",
+          "label": "Blue"
+        },
+        {
+          "value": "violet",
+          "label": "Violet"
+        },
+        {
+          "value": "green",
+          "label": "Green"
+        },
+        {
+          "value": "orange",
+          "label": "Orange"
+        },
+        {
+          "value": "pink",
+          "label": "Pink"
+        }
+      ],
+      "set": {
+        "blue": {
+          "brand": {
+            "background": {
+              "gradient": [
+                "#1d3b8f",
+                "surface"
+              ],
+              "angle": 160
+            }
+          }
+        },
+        "violet": {
+          "brand": {
+            "background": {
+              "gradient": [
+                "#4c2a91",
+                "surface"
+              ],
+              "angle": 160
+            }
+          }
+        },
+        "green": {
+          "brand": {
+            "background": {
+              "gradient": [
+                "#14532d",
+                "surface"
+              ],
+              "angle": 160
+            }
+          }
+        },
+        "orange": {
+          "brand": {
+            "background": {
+              "gradient": [
+                "#7c2d12",
+                "surface"
+              ],
+              "angle": 160
+            }
+          }
+        },
+        "pink": {
+          "brand": {
+            "background": {
+              "gradient": [
+                "#831843",
+                "surface"
+              ],
+              "angle": 160
+            }
+          }
+        }
+      }
+    },
+    "corners": {
+      "kind": "choice",
+      "label": "Corners",
+      "default": "round",
+      "choices": [
+        {
+          "value": "round",
+          "label": "Round"
+        },
+        {
+          "value": "subtle",
+          "label": "Subtle"
+        },
+        {
+          "value": "square",
+          "label": "Square"
+        }
+      ],
+      "set": {
+        "subtle": {
+          "main": {
+            "content": {
+              "pane": {
+                "radius": 5
+              }
+            }
+          }
+        },
+        "square": {
+          "main": {
+            "content": {
+              "pane": {
+                "radius": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "compact": {
+      "kind": "switch",
+      "label": "Compact threads",
+      "description": "Only the thread you're on, or one with a pull request, shows its branch.",
+      "default": false
+    },
+    "band": {
+      "kind": "switch",
+      "label": "Header band",
+      "description": "The colored band above the sidebar.",
+      "default": true,
+      "set": {
+        "off": {
+          "brand": {
+            "background": "surface"
+          }
+        }
+      }
+    }
+  },
+  "terminal_padding": [16, 10],
+  "background": "background",
+  "children": [
+    {
+      "id": "side",
+      "type": "column",
+      "size": { "px": 300 },
+      "min": 220,
+      "max": 460,
+      "background": "surface",
+      "children": [
+        {
+          "id": "brand",
+          "type": "block",
+          "size": { "px": 48 },
+          "window_drag": true,
+          "background": { "gradient": ["selection", "surface"], "angle": 160 },
+          "content": { "mod": "mt-head", "props": { "part": "brand" } }
+        },
+        { "id": "threads", "type": "block", "content": { "mod": "mt-threads" } }
+      ]
+    },
+    {
+      "id": "center",
+      "type": "column",
+      "border": { "width": 1, "color": "border" },
+      "children": [
+        {
+          "id": "crumbs",
+          "type": "block",
+          "size": { "px": 48 },
+          "window_drag": true,
+          "content": { "mod": "mt-head", "props": { "part": "crumbs" } }
+        },
+        {
+          "id": "main",
+          "type": "block",
+          "content": {
+            "tab": "active",
+            "pane": { "gap": 8, "border": { "width": 1, "color": "border" }, "focus": { "width": 1, "color": "input" }, "radius": 10 }
+          },
+          "floating": [{ "id": "details", "content": { "mod": "mt-details" }, "edge": "right", "align": "start" }]
+        }
+      ]
+    },
+    {
+      "id": "panel",
+      "type": "column",
+      "hidden": true,
+      "size": { "px": 560 },
+      "min": 320,
+      "max": 1100,
+      "background": "surface",
+      "children": [
+        {
+          "id": "panel-head",
+          "type": "block",
+          "size": { "px": 48 },
+          "window_drag": true,
+          "content": { "mod": "mt-panel-head" }
+        },
+        {
+          "id": "panel-body",
+          "type": "stack",
+          "active": "diff",
+          "children": [
+            { "id": "files", "type": "block", "content": { "mod": "mt-files" } },
+            { "id": "diff", "type": "block", "content": { "mod": "mt-diff" } }
+          ]
+        }
+      ]
+    }
+  ],
+  "divider": { "width": 1, "color": "border" },
+  "resizable": true
+}

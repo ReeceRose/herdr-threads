@@ -1,4 +1,4 @@
-// t4's Files surface: the shown thread's repo as a tree on the
+// my-threads' Files surface: the shown thread's repo as a tree on the
 // right (changed files tinted, M / U), the open file on the left as a code
 // view with highlighting. Type in "Search files" to filter by path. Lists
 // what git knows (tracked and new, not ignored); outside git, what `rg
@@ -7,9 +7,9 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Editor, EditorState } from "gpui-base";
 import { spaces, panes, exec, readTextFile, settings, theme } from "herdr";
+import { C, R, paint } from "./ui.js";
 
-const C = { bg: "#0b0b0d", text: "#ececee", muted: "#a1a1aa", dim: "#71717a", line: "#1f1f23", row: "#18181b", on: "#1e2a3d", mod: "#fbbf24", fresh: "#4ade80", field: "#0e0e10", accent: "#60a5fa" };
-const I = (name) => `mods/t4-threads/${name}.svg`;
+const I = (name) => `mods/mt-threads/${name}.svg`;
 const MAX_FILES = 5000;
 const MAX_BYTES = 400e3;
 // File endings the highlighter doesn't know, read as one it does.
@@ -114,10 +114,10 @@ export default class Files extends View {
       .pr(10)
       .gap(6)
       .items_center()
-      .rounded(6)
+      .rounded(R(6))
       .text_size(12)
       .cursor_pointer()
-      .text_color(m === "U" ? C.fresh : m === "M" ? C.mod : C.muted)
+      .text_color(m === "U" ? C.add : m === "M" ? C.mod : C.muted)
       .when(this.file === path, (el) => el.bg(C.on).text_color(C.text))
       .hover((s) => s.bg(C.row))
       .on_click((_e, cx) => this.show(path, cx))
@@ -137,7 +137,7 @@ export default class Files extends View {
           .pl(10 + depth * 14)
           .gap(6)
           .items_center()
-          .rounded(6)
+          .rounded(R(6))
           .text_size(12)
           .text_color(C.text)
           .cursor_pointer()
@@ -157,6 +157,7 @@ export default class Files extends View {
   }
 
   render(cx) {
+    paint();
     if (!this.root) this.refresh(cx);
     const q = this.query.toLowerCase();
     const list = q
@@ -178,7 +179,7 @@ export default class Files extends View {
           .px(10)
           .gap(8)
           .items_center()
-          .rounded(8)
+          .rounded(R(8))
           .border_1()
           .border_color(this.typing ? C.accent : C.line)
           .bg(C.field)
@@ -208,7 +209,7 @@ export default class Files extends View {
           .when(this.paths.length === 0, (el) => el.child(div().p(12).text_size(12).text_color(C.dim).child(this.root ? "No files." : "No folder."))),
       );
     return h_flex()
-      .id("t4-files")
+      .id("mt-files")
       .track_focus(this.handle)
       .on_key_down((e, cx) => {
         if (!this.typing) return;
@@ -249,7 +250,7 @@ export default class Files extends View {
                   div()
                     .id("tf-close")
                     .p(4)
-                    .rounded(6)
+                    .rounded(R(6))
                     .cursor_pointer()
                     .hover((s) => s.bg(C.row).text_color(C.text))
                     .on_click((_e, cx) => {

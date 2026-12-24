@@ -1,4 +1,4 @@
-// t4's diff panel: what changed in the shown tab's folder
+// my-threads' diff panel: what changed in the shown tab's folder
 // since the last commit (staged, unstaged and new files). The top says the
 // totals; each file says how much changed; click one to read its diff,
 // colored. Refreshes every few seconds while shown. The Diff surface of
@@ -7,8 +7,8 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { exec, focused, settings, readTextFile } from "herdr";
+import { C, R, paint } from "./ui.js";
 
-const C = { bg: "#0b0b0d", text: "#ececee", muted: "#a1a1aa", dim: "#71717a", line: "#1f1f23", row: "#18181b", add: "#4ade80", del: "#f87171", addBg: "#14532d40", delBg: "#7f1d1d40", hunk: "#60a5fa" };
 const MAX_LINES = 1500;
 
 export default class Diff extends View {
@@ -96,7 +96,7 @@ export default class Diff extends View {
 
   line(l, i) {
     const k = l[0];
-    const color = k === "+" ? C.add : k === "-" ? C.del : k === "@" ? C.hunk : C.muted;
+    const color = k === "+" ? C.add : k === "-" ? C.del : k === "@" ? C.accent : C.muted;
     return div()
       .px(12)
       .min_h(18)
@@ -108,6 +108,7 @@ export default class Diff extends View {
   }
 
   render(cx) {
+    paint();
     const add = this.files.reduce((n, f) => n + f.add, 0);
     const del = this.files.reduce((n, f) => n + f.del, 0);
     const name = (p) => p.split("/").pop();
@@ -150,13 +151,13 @@ export default class Diff extends View {
                 .h(28)
                 .gap(8)
                 .items_center()
-                .rounded(6)
+                .rounded(R(6))
                 .text_size(13)
                 .cursor_pointer()
                 .when(on, (el) => el.bg(C.row))
                 .hover((s) => s.bg(C.row))
                 .on_click((_e, cx) => this.pick(f.path, cx))
-                .child(svg(`mods/t4-threads/${on ? "chevron-down" : "chevron-right"}.svg`).size(13).text_color(C.dim))
+                .child(svg(`mods/mt-threads/${on ? "chevron-down" : "chevron-right"}.svg`).size(13).text_color(C.dim))
                 .child(
                   h_flex()
                     .flex_1()
@@ -173,7 +174,7 @@ export default class Diff extends View {
                 .mx(6)
                 .my(4)
                 .py(6)
-                .rounded(6)
+                .rounded(R(6))
                 .border_1()
                 .border_color(C.line)
                 .font_family(settings().font_family ?? "JetBrains Mono")

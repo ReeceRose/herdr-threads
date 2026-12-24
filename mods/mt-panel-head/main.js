@@ -1,4 +1,4 @@
-// The top of t4's right panel: Files and Diff as
+// The top of my-threads' right panel: Files and Diff as
 // tabs (they pick the child of the layout's "panel-body" stack), and close
 // (hides the "panel" column). Add a surface: a block in that stack and a
 // tab here.
@@ -6,13 +6,13 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { run, layout } from "herdr";
+import { C, R, paint } from "./ui.js";
 
 const SURFACES = [
   ["files", "Files", "folder-tree"],
   ["diff", "Diff", "file-diff"],
 ];
-const C = { text: "#ececee", muted: "#a1a1aa", dim: "#71717a", chip: "#18181b", line: "#1f1f23" };
-const I = (name) => `mods/t4-threads/${name}.svg`;
+const I = (name) => `mods/mt-threads/${name}.svg`;
 
 function find(node, id) {
   if (!node) return null;
@@ -28,6 +28,7 @@ const own = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation());
 
 export default class PanelHead extends View {
   render() {
+    paint();
     const active = find(layout(), "panel-body")?.active ?? SURFACES[0][0];
     return h_flex()
       .size_full()
@@ -45,7 +46,7 @@ export default class PanelHead extends View {
               .px(10)
               .gap(6)
               .items_center()
-              .rounded(8)
+              .rounded(R(8))
               .text_size(13)
               .text_color(id === active ? C.text : C.muted)
               .when(id === active, (el) => el.bg(C.chip))
@@ -63,7 +64,7 @@ export default class PanelHead extends View {
           div()
             .id("ph-close")
             .p(6)
-            .rounded(8)
+            .rounded(R(8))
             .text_color(C.dim)
             .cursor_pointer()
             .hover((s) => s.bg(C.chip).text_color(C.text))
