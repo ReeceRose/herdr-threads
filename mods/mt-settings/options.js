@@ -1,22 +1,24 @@
 // The layout's options, as this panel groups them and as settings.json keeps them.
 
 // Sections and their options, in order. An option of the layout named in none
-// goes to the last one, so a new one shows up here by itself.
+// goes to REST, so a new one shows up here by itself.
 const SECTIONS = [
-  ["Threads", ["settled", "working", "pinned", "compact", "ask_worktree"]],
+  ["Threads", ["settled", "working", "pinned", "compact", "follow_subagents", "ask_worktree"]],
   ["Search and New thread", ["search_preview", "new_triggers", "new_similar", "new_memory"]],
   ["Look", ["corners", "motion", "band"]],
+  ["Diff", ["diff_notes"]],
 ];
+const REST = "Look";
 
 /** [title, [[key, option]]] of a layout's declared options; empty sections are left out. */
 export function sections(options) {
   const all = Object.entries(options ?? {}).filter(([, o]) => o.kind === "switch" || o.kind === "choice");
   const named = new Set(SECTIONS.flatMap(([, keys]) => keys));
-  return SECTIONS.map(([title, keys], i) => [
+  return SECTIONS.map(([title, keys]) => [
     title,
     [
       ...keys.flatMap((key) => all.filter(([k]) => k === key)),
-      ...(i === SECTIONS.length - 1 ? all.filter(([k]) => !named.has(k)) : []),
+      ...(title === REST ? all.filter(([k]) => !named.has(k)) : []),
     ],
   ]).filter(([, rows]) => rows.length);
 }

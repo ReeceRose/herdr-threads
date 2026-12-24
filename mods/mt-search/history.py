@@ -15,6 +15,7 @@ To add an agent, write a `files` and a `parse` function and list them in AGENTS.
 """
 
 import argparse
+import datetime
 import glob
 import json
 import math
@@ -23,6 +24,7 @@ import re
 import sqlite3
 import subprocess
 import sys
+import time
 
 SCHEMA = 2  # raise it when parsing changes: everything is read again
 PROC = "/proc"  # Linux; elsewhere ps and lsof say the same
@@ -532,28 +534,162 @@ def title_of(agent, path):
     return custom or ai or first, bool(custom)
 
 
+def last_said(agent, path):
+    """When the last message of a transcript was written, in ms. Its file's own
+    time also changes when a conversation is only opened."""
+    for r in backwards(path):
+        said = r.get("type") in ("user", "assistant") and not r.get("isMeta") if agent == "claude" else r.get("type") == "response_item"
+        if said and isinstance(r.get("timestamp"), str):
+            try:
+                return int(datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
+            except ValueError:
+                continue
+    return None
+
+
+def folder_of(agent, path):
+    """The folder a conversation started in, which is where it can be resumed."""
+    for r in records(path):
+        cwd = r.get("cwd") if agent == "claude" else (r.get("payload") or {}).get("cwd")
+        if cwd:
+            return cwd
+    return None
+
+
+QUIET = 600  # seconds without a word before an unfinished subagent may have been stopped
+LISTED = 600  # seconds a finished subagent stays listed
+LOST = 3600  # and an unfinished one that says nothing
+
+
+def endings(path):
+    """{subagent: (when, how)}, from the notices Claude Code gives a conversation
+    when one ends. One that was stopped isn't marked finished in its own files."""
+    out = {}
+    with open(path, "rb") as f:
+        for line in f:
+            if b'"queue-operation"' not in line or b"<task-notification>" not in line:
+                continue
+            for r in record(line):
+                text = r.get("content")
+                if r.get("type") != "queue-operation" or not isinstance(text, str):
+                    continue
+                task, how = (re.search(rf"<{tag}>([^<]+)</{tag}>", text) for tag in ("task-id", "status"))
+                try:
+                    if task and how:
+                        out[f"agent-{task.group(1)}"] = (datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp(), how.group(1))
+                except (KeyError, AttributeError, ValueError):
+                    continue
+    return out
+
+
+def subagents(path):
+    """The subagents of a Claude Code conversation that are at work or were just now, oldest first."""
+    out = []
+    ended = None  # only read if one may have been stopped
+    for meta in glob.glob(os.path.join(glob.escape(path[:-6]), "subagents", "**", "agent-*.meta.json"), recursive=True):
+        said = meta[: -len(".meta.json")] + ".jsonl"
+        try:
+            changed = os.path.getmtime(said)
+            since = time.time() - changed
+            if since > LOST:
+                continue
+            with open(meta, encoding="utf-8") as f:
+                m = json.load(f)
+            if not isinstance(m, dict):
+                continue
+            name = os.path.basename(meta)[: -len(".meta.json")]
+            state = "done" if m.get("finished") else "quiet" if since > QUIET else "working"
+            if state != "done":
+                ended = endings(path) if ended is None else ended
+                when, how = ended.get(name, (0, ""))
+                if when > changed - 5:  # else it was resumed since
+                    state = "done" if how == "completed" else "stopped"
+            if state in ("done", "stopped") and since > LISTED:
+                continue
+            started = next((r["timestamp"] for r in records(said) if isinstance(r.get("timestamp"), str)), "")
+        except (OSError, ValueError):
+            continue
+        out.append((started, {
+            "id": name,
+            "name": m.get("description") or m.get("agentType") or "Subagent",
+            "model": m.get("model"),
+            "state": state,
+            "path": said,
+        }))
+    return [a for _, a in sorted(out, key=lambda a: (a[0], a[1]["id"]))]
+
+
+ABOUT = ("description", "file_path", "path", "pattern", "url", "query", "command", "prompt")  # what says most about a tool's use
+SHOWN = 150  # the latest steps of a subagent's work
+
+
+def subagent(path):
+    """What a subagent was asked, did and said, for mt-subagent to show. Tool output is left out."""
+    real = os.path.realpath(path)
+    if not re.search(r"/subagents/(.*/)?agent-[^/]+\.jsonl$", real) or not real.startswith(os.path.realpath(os.path.join(CLAUDE, "projects")) + os.sep):
+        sys.exit("Not a subagent's transcript.")
+    task, given_by_program, steps = None, None, []
+    for r in records(real):
+        content = (r.get("message") or {}).get("content")
+        if r.get("type") == "user" and r.get("isMeta"):
+            given_by_program = given_by_program or typed(text_of(content))  # a slash command's
+        elif r.get("type") == "user":
+            text = typed(text_of(content))
+            if text:
+                if task is None:
+                    task = text
+                else:
+                    steps.append({"kind": "asked", "text": text})
+        elif r.get("type") == "assistant":
+            for b in [{"type": "text", "text": content}] if isinstance(content, str) else content or []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and str(b.get("text") or "").strip():
+                    steps.append({"kind": "said", "text": b["text"].strip()})
+                elif b.get("type") == "tool_use":
+                    given = b.get("input") if isinstance(b.get("input"), dict) else {}
+                    if b.get("name") == "SubagentHandback" and isinstance(given.get("message"), str):
+                        steps.append({"kind": "report", "text": given["message"]})
+                        continue
+                    about = next((given[k] for k in ABOUT if isinstance(given.get(k), str)), "")
+                    steps.append({"kind": "tool", "name": b.get("name") or "Tool", "text": one_line(about)[:200]})
+    for n, step in enumerate(steps):
+        step["n"] = n
+    try:
+        with open(real[:-6] + ".meta.json", encoding="utf-8") as f:
+            done = bool(json.load(f).get("finished"))
+    except (OSError, ValueError, AttributeError):
+        done = False
+    return {"task": task or given_by_program or None, "steps": steps[-SHOWN:], "skipped": max(0, len(steps) - SHOWN), "done": done}
+
+
 def models():
-    """The model and the title, by terminal, of the sessions open right now,
-    and the terminals whose title you gave with /rename."""
-    models, titles, renamed, seen = {}, {}, [], set()
-    for agent, _, terminal, path in open_sessions():
+    """The model, the title and the session itself, by terminal, of the sessions
+    open right now, and the terminals whose title you gave with /rename."""
+    models, titles, renamed, sessions, helpers, seen = {}, {}, [], {}, {}, set()
+    for agent, sid, terminal, path in open_sessions():
         if path and terminal not in seen:  # the first: later ones are its helpers
             try:
                 model = model_of(agent, path)
                 title, yours = title_of(agent, path)
+                session = {"agent": agent, "id": sid, "cwd": folder_of(agent, path), "at": last_said(agent, path)}
             except OSError:
                 continue
             if agent == "claude" or model:  # a Codex helper has no model
                 seen.add(terminal)
             else:
                 continue
+            sessions[terminal] = session
             if model:
                 models[terminal] = model
             if title:
                 titles[terminal] = title
             if yours:
                 renamed.append(terminal)
-    return {"models": models, "titles": titles, "renamed": renamed}
+            found = subagents(path) if agent == "claude" else []
+            if found:
+                helpers[terminal] = found
+    return {"models": models, "titles": titles, "renamed": renamed, "sessions": sessions, "subagents": helpers}
 
 
 def main():
@@ -564,7 +700,7 @@ def main():
     a.add_argument("--sync", action="store_true", help="read changed transcripts first")
     a.add_argument("--live", action="store_true", help="also say which sessions are open")
     a.add_argument("--projects", action="store_true", help="only list the folders worked in")
-    a.add_argument("--models", action="store_true", help="only say which model each open session uses, and its title")
+    a.add_argument("--models", action="store_true", help="only say which model each open session uses, its title and when it was last active")
     a.add_argument("--project", help="only this project's conversations: its main folder")
     a.add_argument("--in", dest="within", help="only from folders with this in their name")
     a.add_argument("--branch", help="only from branches with this in their name")
@@ -575,7 +711,10 @@ def main():
     a.add_argument("--out")
     a.add_argument("--similar", metavar="TEXT", help="only the conversations about the same thing")
     a.add_argument("--db", default=os.path.join(CACHE, "history.db"))
+    a.add_argument("--subagent", metavar="PATH", help="only what this subagent did")
     a = a.parse_args()
+    if a.subagent:
+        return json.dump(subagent(a.subagent), sys.stdout)
     if a.models:
         return json.dump(models(), sys.stdout)
     db = connect(a.db)

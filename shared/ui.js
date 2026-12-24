@@ -37,6 +37,8 @@ export function paint() {
     muted: t.muted,
     dim: t.dim,
     accent: t.accent,
+    solid: t.solid,
+    onSolid: t.solid_foreground,
     on: alpha(t.accent, "2e"),
     working: t.working,
     blocked: t.blocked,

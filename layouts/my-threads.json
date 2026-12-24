@@ -69,6 +69,12 @@
       "description": "One line per thread, without its project's name, branch and model.",
       "default": false
     },
+    "follow_subagents": {
+      "kind": "switch",
+      "label": "Open subagents by themselves",
+      "description": "When Claude Code starts a subagent in the thread you're on, what it does shows beside it.",
+      "default": false
+    },
     "ask_worktree": {
       "kind": "switch",
       "label": "Ask about leftover worktrees",
@@ -130,6 +136,12 @@
       "kind": "switch",
       "label": "Remember choices per project",
       "description": "A project brings back the agent, model and worktree it was last started with.",
+      "default": true
+    },
+    "diff_notes": {
+      "kind": "switch",
+      "label": "Notes on diffs",
+      "description": "Click a line in the Diff panel to write a note. One button sends them all to the thread's agent.",
       "default": true
     }
   },

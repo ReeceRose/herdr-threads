@@ -7,10 +7,10 @@ import { autoNamed } from "./ui.js";
 
 // Agents with a searchable history: its key in history.py, its name, its
 // program keys in panes(), and the commands that resume a conversation and
-// that go on from a copy of it.
+// that go on from a copy of it. Codex needs --no-daemon to run in its own terminal.
 export const AGENTS = [
   { key: "claude", name: "Claude", icon: "icons/claude.svg", program: /claude/i, resume: (id) => ["claude", "--resume", id], fork: (id) => ["claude", "--resume", id, "--fork-session"] },
-  { key: "codex", name: "Codex", icon: "icons/codex.svg", program: /codex/i, resume: (id) => ["codex", "resume", id], fork: (id) => ["codex", "fork", id] },
+  { key: "codex", name: "Codex", icon: "icons/codex.svg", program: /codex/i, resume: (id) => ["codex", "--no-daemon", "resume", id], fork: (id) => ["codex", "--no-daemon", "fork", id] },
 ];
 
 export const base = (path) => (path ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";

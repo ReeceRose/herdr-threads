@@ -1,12 +1,12 @@
 // Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
 //
 // my-threads' sidebar: every tab of every space as one inbox
-// of work. Pinned on top (the option "pinned"), then the threads that need you, then the other active ones (newest
-// first; other activity never reshuffles), then the shelves: working (its agent is busy; the option
+// of work. Pinned on top (the option "pinned"), then the threads that need you, then the other active ones (last
+// active first), then the shelves: interrupted (a reboot ended its agent), working (its agent is busy; the option
 // "working"), snoozed and settled. A shelf stays folded or open as you left
 // it; folded, it hides all its rows. A row is two lines: its name, and its
-// status (needs you, done, working for how long) or how long since it last
-// changed; then its project, its branch, its agent's model (read from the
+// status (needs you, done, working for how long) or how long since its
+// conversation's last message; then its project, its branch, its agent's model (read from the
 // transcript by mt-search's history.py, so from the first reply on, and only
 // on this computer) and the icons of what runs in it. Snoozed and settled rows,
 // and every row with the option "compact", are one line: no project name, branch or model.
@@ -26,16 +26,24 @@
 // off, the row's button is Close instead: the tab goes and its terminals end (a
 // busy agent's asks for a second click). Search finds a closed conversation again
 // and resumes it. The options are set in mt-settings.
+// An agent with subagents shows how many are at work; click that to list them,
+// and one to open it. Those inside Claude Code are read by history.py too.
+// Herdr brings terminals back after a reboot, as shells. What ran in them and
+// when is kept here (last.js), so those threads keep their times and wait on
+// the interrupted shelf, where Resume opens the conversation in the same terminal.
 // A busy agent's icon spins; a row that changes shelf slides in, and one that
 // is done or needs you lights up once in that color (the option "motion").
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
-import { spaces, panes, run, shared, setShared, openOverlay, notify, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
+import { spaces, panes, agents, terminals, run, shared, setShared, openOverlay, notify, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
 import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed, enabled, inUse } from "./ui.js";
 import { modelName } from "./model.js";
 import { changes } from "./motion.js";
 import { renames } from "./titles.js";
+import { helperState } from "./helpers.js";
+import { remember, quits, cutOff, line as shellLine } from "./last.js";
+import { AGENTS } from "./past.js";
 import { shortcut } from "./keys.js";
 
 const PR = {
@@ -45,6 +53,7 @@ const PR = {
 };
 const PR_EVERY = 180e3;
 const MODELS_EVERY = 3e3;
+const RESUMING = 20e3; // for the agent to show up, before Resume is offered again
 const FRESH = 50; // long enough for a changed row's first frame to be drawn
 const DEFAULT_BRANCHES = ["main", "master", "trunk", "develop"];
 const I = (name) => `mods/mt-threads/${name}.svg`;
@@ -82,7 +91,7 @@ function duration(ms) {
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
 }
 
-const num = (id) => Number(String(id).replace(/\D/g, "")) || 0;
+const pids = () => Object.fromEntries(terminals().filter((x) => x.state === "live").map((x) => [x.address, x.pid]));
 
 function glyph(p, size, color) {
   if (!p?.icon) return null;
@@ -92,7 +101,7 @@ function glyph(p, size, color) {
 export default class Threads extends View {
   init(_props, cx) {
     this.hover = null;
-    this.open = Object.fromEntries(["working", "snoozed", "settled"].map((s) => [s, (localStorage.getItem(`open.${s}`) ?? String(s === "working")) === "true"]));
+    this.open = Object.fromEntries(["interrupted", "working", "snoozed", "settled"].map((s) => [s, (localStorage.getItem(`open.${s}`) ?? String(s === "working" || s === "interrupted")) === "true"]));
     this.snoozing = null; // the row showing its snooze choices
     this.stopping = null; // the busy row whose Close was clicked once
     this.picking = false;
@@ -104,6 +113,14 @@ export default class Threads extends View {
     this.seen = {}; // tab -> its row at the last render
     this.fresh = {}; // tab -> what just changed, for the first frame of its animation
     this.models = {}; // terminal -> its agent's model
+    this.subs = {}; // terminal -> the subagents inside its Claude Code session
+    this.unfolded = {}; // tab -> whether its subagents are listed
+    this.last = {}; // terminal -> the conversation in it: last.js
+    try {
+      this.last = JSON.parse(localStorage.getItem("last") ?? "{}") ?? {};
+    } catch {}
+    this.shells = {}; // terminal -> since when its agent is gone
+    this.resuming = {}; // terminal -> when Resume was clicked
     // Durations tick: by the second while one shows seconds ("Working 12s"),
     // else twice a minute ("3m"). Each tick redraws this whole list.
     this.ticks = 0;
@@ -135,19 +152,31 @@ export default class Threads extends View {
     });
   }
 
+  setSubs(subs, cx) {
+    if (JSON.stringify(subs) === JSON.stringify(this.subs)) return;
+    this.subs = subs;
+    setShared("mt.subs", subs); // for mt-subagent
+    cx.notify();
+  }
+
   // Asked again and again: /model changes it mid-thread, and /clear starts
   // another conversation, with its own title.
   findModels(cx) {
-    if (this.modeling || !panes().some((p) => p.terminal && p.program?.agent)) return;
+    this.keep(quits(this.last, panes(), pids(), this.shells, Date.now()), cx);
+    if (this.modeling) return;
+    if (!panes().some((p) => p.terminal && p.program?.agent)) return this.setSubs({}, cx);
     this.modeling = true;
     cx.spawn(async (cx) => {
       try {
         const r = await exec("python3", ["-I", `${appHome()}/mods/mt-search/history.py`, "--models"], { timeout: 30e3 });
-        const { models, ...named } = JSON.parse(r.stdout);
+        const { models, sessions, subagents, ...named } = JSON.parse(r.stdout);
+        this.keep(remember(this.last, sessions, pids(), Date.now()), cx);
         if (JSON.stringify(models) !== JSON.stringify(this.models)) {
           this.models = models;
           cx.notify();
         }
+        this.setSubs(subagents ?? {}, cx);
+        this.follow();
         const tabs = spaces().flatMap((w) => w.tabs);
         const applied = shared("mt.renamed") ?? {};
         const changed = renames(tabs, panes(), named, shared("mt.auto") ?? {}, applied, nameOf);
@@ -191,6 +220,45 @@ export default class Threads extends View {
       this.finding = false;
       cx.notify();
     });
+  }
+
+  keep(last, cx) {
+    if (last === this.last) return;
+    this.last = last;
+    localStorage.setItem("last", JSON.stringify(last));
+    cx.notify();
+  }
+
+  // When a thread was last active: its conversation's last message, else (on
+  // another machine) its agent's last change. Kept over restarts and reboots.
+  when(c, all) {
+    const mine = all.filter((p) => p.tab === c.id && p.terminal).map((p) => p.terminal);
+    const said = Math.max(0, ...mine.map((x) => this.last[x]?.at ?? 0));
+    return said || Math.max(0, ...agents().filter((a) => mine.includes(a.address)).map((a) => a.since ?? 0)) || c.changed_at;
+  }
+
+  // Opens conversations again in the shells that took their place.
+  resume(all, terminals, cx) {
+    for (const terminal of terminals) {
+      const s = this.last[terminal];
+      const agent = AGENTS.find((a) => a.key === s?.agent);
+      if (!agent || this.waiting(terminal)) continue;
+      this.resuming[terminal] = Date.now();
+      const text = shellLine(agent.resume(s.id), s.cwd, all.find((p) => p.terminal === terminal)?.cwd);
+      cx.spawn(async (cx) => {
+        const r = await exec("hc", ["send", "--json", "--", terminal, text], { timeout: 90e3 }).catch((e) => ({ code: 1, stderr: String(e?.message ?? e) }));
+        if (r.code !== 0) {
+          delete this.resuming[terminal];
+          notify({ title: "Couldn't resume the thread", body: `Run this in it: ${text}`, level: "warning" });
+        }
+        cx.notify();
+        cx.timer.after(RESUMING, (cx) => cx.notify());
+      });
+    }
+  }
+
+  waiting(terminal) {
+    return Date.now() - (this.resuming[terminal] ?? 0) < RESUMING;
   }
 
   // The terminal a thread is about: the focused one, else its agent, else the first.
@@ -473,13 +541,126 @@ export default class Threads extends View {
       .child(svg(I("x")).size(13).flex_none());
   }
 
+  // What a thread's agent has working for it: the terminals it started with
+  // `hc run`, and theirs, and Claude Code's own subagents in any of them.
+  helpers(mine, all) {
+    const placed = new Set(all.map((p) => p.terminal));
+    const every = terminals();
+    const out = [];
+    const seen = new Set();
+    const visit = (parent) => {
+      if (seen.has(parent)) return;
+      seen.add(parent);
+      for (const x of every) {
+        if (x.parent !== parent || placed.has(x.address) || x.state !== "live") continue;
+        out.push({ id: x.address, terminal: x.address, name: x.name || x.title || x.program?.name || x.address, model: this.models[x.address], state: helperState(x.status) });
+        visit(x.address);
+      }
+      out.push(...(this.subs[parent] ?? []).map((a) => ({ ...a, parent })));
+    };
+    mine.forEach((p) => visit(p.terminal));
+    return out;
+  }
+
+  // A helper's terminal opens over the tab (Herdr's own peek); a subagent
+  // inside Claude Code has none, so what it does shows beside its thread.
+  openHelper(c, a) {
+    if (a.terminal) return run("terminal.peek", { terminal: a.terminal });
+    run("tab.select", { id: c.id });
+    this.beside(c, a);
+  }
+
+  // mt-subagent, in a pane right of the thread: one for all its subagents.
+  beside(c, a) {
+    const all = panes();
+    const tabs = new Set(spaces().flatMap((w) => w.tabs.map((x) => x.id)));
+    setShared("mt.subagent", { ...Object.fromEntries(Object.entries(shared("mt.subagent") ?? {}).filter(([t]) => tabs.has(t))), [c.id]: { id: a.id, name: a.name, path: a.path, model: a.model, parent: a.parent } });
+    if (all.some((p) => p.tab === c.id && p.mod === "mt-subagent")) return;
+    const from = all.find((p) => p.terminal === a.parent) ?? this.lead(c, all);
+    if (from) run("pane.split", { direction: "right", pane: from.pane, mod: "mt-subagent", props: { terminal: from.terminal } });
+    return from;
+  }
+
+  // The option "follow_subagents": a subagent that starts in the thread you're
+  // on opens by itself, and you keep typing where you were. In another thread it
+  // waits until you go there. Those at work when Herdr starts don't.
+  follow() {
+    const now = Object.entries(this.subs).flatMap(([parent, list]) => list.filter((a) => a.state === "working").map((a) => ({ ...a, parent })));
+    this.followed ??= new Set(now.map((a) => a.id));
+    if (layoutOptions().follow_subagents !== true) {
+      now.forEach((a) => this.followed.add(a.id));
+      return;
+    }
+    const c = spaces().find((w) => w.active)?.tabs.find((c) => c.active);
+    const all = panes();
+    const fresh = now.filter((a) => !this.followed.has(a.id) && all.some((p) => p.tab === c?.id && p.terminal === a.parent));
+    if (!fresh.length) return;
+    fresh.forEach((a) => this.followed.add(a.id));
+    const was = all.find((p) => p.focused);
+    const opened = this.beside(c, fresh[fresh.length - 1]);
+    if (opened && was) run("pane.focus", { pane: was.pane });
+  }
+
+  helper(c, a) {
+    const [icon, color] = {
+      blocked: ["message-circle-question", C.blocked],
+      working: [this.motion() === "off" ? "circle-dashed" : "spinner", C.working],
+      quiet: ["circle-dashed", C.dim],
+      stopped: ["x", C.dim],
+      done: ["circle-check", C.dim],
+    }[a.state];
+    return h_flex()
+      .id(`mt-sub-${a.id}`)
+      .h(22)
+      .px(6)
+      .gap(7)
+      .items_center()
+      .rounded(R(6))
+      .text_size(12)
+      .text_color(a.state === "working" || a.state === "blocked" ? C.muted : C.dim)
+      .cursor_pointer()
+      .hover((s) => s.bg(C.hover).text_color(C.text))
+      .tooltip(a.state === "quiet" ? "Quiet for a while: it may have been stopped" : a.terminal ? "Open its terminal" : "See what it does")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.openHelper(c, a);
+      })
+      .child(svg(I(icon)).size(12).flex_none().text_color(color).when(icon === "spinner", (el) => el.spin(1000)))
+      .child(div().flex_1().min_w(0).truncate().child(a.name))
+      .when(Boolean(a.terminal), (el) => el.child(svg(I("terminal")).size(12).flex_none().text_color(C.dim)))
+      .child(div().flex_none().text_color(C.dim).child(modelName(a.model)));
+  }
+
+  count(c, helpers) {
+    const running = helpers.filter((a) => a.state === "working" || a.state === "blocked").length;
+    return h_flex()
+      .id(`mt-subs-${c.id}`)
+      .flex_none()
+      .gap(3)
+      .items_center()
+      .cursor_pointer()
+      .text_color(helpers.some((a) => a.state === "blocked") ? C.blocked : running ? C.working : C.dim)
+      .hover((s) => s.text_color(C.text))
+      .tooltip(`${running} of ${helpers.length} subagents running`)
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.unfolded[c.id] = !this.unfolded[c.id];
+        cx.notify();
+      })
+      .child(svg(I("bot")).size(13))
+      .child(`${running}/${helpers.length}`);
+  }
+
   row(t, r, all) {
-    const { w, c } = r;
+    const { w, c, cut } = r;
     const mine = all.filter((p) => p.tab === c.id && p.terminal);
     const lead = mine.find((p) => p.focused) ?? mine.find((p) => p.program?.agent) ?? mine[0];
     const programs = [...new Map(mine.map((p) => [p.program?.key, p.program])).values()].filter((p) => p && !p.shell);
     const model = modelName(this.models[[lead, ...mine].find((p) => this.models[p?.terminal])?.terminal]);
     const st = this.status(c);
+    const helpers = this.helpers(mine, all);
+    // Folded, one that needs you still shows.
+    const listed = this.unfolded[c.id] ? helpers : helpers.filter((a) => a.state === "blocked");
     const pr = this.pr(lead?.cwd, lead?.branch, w.machine);
     const here = w.active && c.active;
     const hovered = this.hover === c.id;
@@ -489,6 +670,8 @@ export default class Threads extends View {
     // Quiet rows recede: what needs you (or what you're on) stays bright.
     const recede = !here && !hovered && c.status !== "blocked" && c.status !== "done";
     const keeps = layoutOptions().settled !== false; // off, the button closes, and says so
+    const busy = cut.some((x) => this.waiting(x));
+    const again = (el) => el.when(cut.length > 0, (el) => el.child(this.button(`mt-resume-${c.id}`, busy ? "Resuming…" : "Resume", "", (cx) => this.resume(all, cut, cx))));
     const right = hovered
       ? c.settled
         ? h_flex()
@@ -497,8 +680,7 @@ export default class Threads extends View {
             .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : "Close", "x", (cx) => this.end(w, c, cx)))
         : asleep
           ? this.button(`mt-wake-${c.id}`, "Wake", "clock", () => this.snooze(c.id, null))
-          : h_flex()
-              .gap(2)
+          : again(h_flex().gap(2))
               .child(
                 this.button(`mt-snooze-${c.id}`, "", "clock", () => {
                   this.snoozing = this.snoozing === c.id ? null : c.id;
@@ -512,13 +694,15 @@ export default class Threads extends View {
         ? div().text_size(12).text_color(C.working).child(until(this.snoozed()[c.id].until))
         : st
           ? h_flex().gap(4).items_center().text_size(12).text_color(st.color).child(svg(I(st.icon)).size(13).flex_none().when(Boolean(st.spin), (el) => el.spin(1000))).child(st.label)
-          : div().text_size(12).text_color(C.dim).child(age(c.settled ? c.settled_at : c.changed_at));
+          : div().text_size(12).text_color(C.dim).child(busy ? "Resuming…" : age(c.settled ? c.settled_at : this.when(c, all)));
     const line = compact || c.settled || asleep; // one line, not two
     const folder = !lead?.cwd ? null : lead.cwd === home() ? "~" : lead.cwd.split("/").pop() || "/";
-    const icons = programs.filter((p) => p.icon).slice(0, 3).map((p) => glyph(p, 14, C.muted));
+    const gone = cut.map((x) => AGENTS.find((a) => a.key === this.last[x].agent)).filter(Boolean).map((a) => ({ icon: a.icon, tint: a.key === "codex" }));
+    const icons = [...programs, ...gone].filter((p) => p.icon).slice(0, 3).map((p) => glyph(p, 14, C.muted));
     // At the end of either line; alone on its line, the name needs the model's room.
     const facts = (el) =>
       el
+        .when(helpers.length > 0, (el) => el.child(this.count(c, helpers)))
         .when(Boolean(pr), (el) => el.child(this.badge(c, pr)))
         .when(Boolean(model) && !line, (el) => el.child(div().flex_none().child(model)))
         .children(icons);
@@ -579,8 +763,8 @@ export default class Threads extends View {
               .text_color(c.settled || asleep ? C.muted : C.text)
               .child(threadName(c, lead?.program)),
           )
-          // Hovered, the buttons need the room; the pull request is one to click.
-          .when(line, (el) => (hovered ? el.when(Boolean(pr), (el) => el.child(this.badge(c, pr))) : facts(el)))
+          // Hovered, the buttons need the room; the pull request and the subagents are to click.
+          .when(line, (el) => (hovered ? el.when(helpers.length > 0, (el) => el.child(this.count(c, helpers))).when(Boolean(pr), (el) => el.child(this.badge(c, pr))) : facts(el)))
           .when(pinned && !hovered, (el) => el.child(svg(I("pin")).size(12).flex_none().text_color(C.dim)))
           .child(div().flex_none().child(right)),
       )
@@ -602,6 +786,7 @@ export default class Threads extends View {
             .when(true, facts),
         ),
       )
+      .when(listed.length > 0, (el) => el.child(v_flex().pt(3).pl(8).children(listed.map((a) => this.helper(c, a)))))
       .when(this.snoozing === c.id, (el) =>
         el.child(
           h_flex()
@@ -620,13 +805,13 @@ export default class Threads extends View {
   }
 
   // A shelf: its head, which folds it, and its rows.
-  shelf(name, label, rows, draw) {
+  shelf(name, label, rows, draw, extra = null) {
     if (!rows.length) return [];
     const open = this.open[name];
-    return [this.section(name, `${label} (${rows.length})`, open), ...(open ? rows.map(draw) : [])];
+    return [this.section(name, `${label} (${rows.length})`, open, extra), ...(open ? rows.map(draw) : [])];
   }
 
-  section(name, label, open) {
+  section(name, label, open, extra) {
     return h_flex()
       .id(`mt-${name}`)
       .mx(18)
@@ -645,6 +830,7 @@ export default class Threads extends View {
       })
       .child(label)
       .child(div().flex_1().h(1).bg(C.line))
+      .when(Boolean(extra), (el) => el.child(extra))
       .child(svg(I(open ? "chevron-down" : "chevron-right")).size(13));
   }
 
@@ -653,7 +839,8 @@ export default class Threads extends View {
     const t = paint();
     const all = panes();
     const ps = spaces();
-    const every = ps.flatMap((w) => w.tabs.map((c) => ({ w, c, pj: this.project(w, c, all) })));
+    const lost = cutOff(this.last, all, pids());
+    const every = ps.flatMap((w) => w.tabs.map((c) => ({ w, c, pj: this.project(w, c, all), cut: all.filter((p) => p.tab === c.id && lost.has(p.terminal)).map((p) => p.terminal) })));
     const projects = [...new Map(every.map((r) => [r.pj.key, r.pj])).values()];
     // A project with no threads left doesn't leave the list empty.
     const only = projects.find((p) => p.key === shared("mt.project"));
@@ -665,12 +852,18 @@ export default class Threads extends View {
     const busy = (r) => layoutOptions().working !== false && r.c.status === "working";
     const rest = rows.filter((r) => awake(r) && !pins.includes(r.c.id));
     const needs = (r) => r.c.status === "blocked";
-    const active = rest.filter((r) => !busy(r)).sort((a, b) => needs(b) - needs(a) || num(b.c.id) - num(a.c.id));
+    // One with nothing said yet counts from when it was opened.
+    const opened = new Map(terminals().map((x) => [x.address, x.created_ms]));
+    const times = new Map(every.map((r) => [r.c.id, this.when(r.c, all) || Math.max(0, ...all.filter((p) => p.tab === r.c.id).map((p) => opened.get(p.terminal) ?? 0))]));
+    const recent = (a, b) => times.get(b.c.id) - times.get(a.c.id);
+    const cut = (r) => r.cut.length > 0 && !r.c.status; // beside a running agent, the row only offers Resume
+    const active = rest.filter((r) => !busy(r) && !cut(r)).sort((a, b) => needs(b) - needs(a) || recent(a, b));
+    const interrupted = rest.filter(cut).sort(recent);
     const working = rest.filter(busy).sort((a, b) => (b.c.working_since ?? 0) - (a.c.working_since ?? 0));
     const snoozed = rows.filter((r) => this.asleep(r.c)).sort((a, b) => this.snoozed()[a.c.id].until - this.snoozed()[b.c.id].until);
     const settled = rows.filter((r) => r.c.settled).sort((a, b) => (b.c.settled_at ?? 0) - (a.c.settled_at ?? 0));
 
-    const place = (r) => (r.c.settled ? "settled" : this.asleep(r.c) ? "snoozed" : pins.includes(r.c.id) ? "pinned" : needs(r) ? "needs" : busy(r) ? "working" : "active");
+    const place = (r) => (r.c.settled ? "settled" : this.asleep(r.c) ? "snoozed" : pins.includes(r.c.id) ? "pinned" : needs(r) ? "needs" : cut(r) ? "interrupted" : busy(r) ? "working" : "active");
     this.notice(every.map((r) => ({ id: r.c.id, status: r.c.status, place: place(r) })), cx);
 
     const draw = (r) => this.row(t, r, all);
@@ -715,6 +908,7 @@ export default class Threads extends View {
           .children(pinned.map(draw))
           .when(pinned.length > 0, (el) => el.child(div().mx(18).my(6).h(1).bg(C.line)))
           .children(active.map(draw))
+          .children(this.shelf("interrupted", "Interrupted", interrupted, draw, interrupted.length > 1 ? this.button("mt-resume-all", "Resume all", "", (cx) => this.resume(all, interrupted.flatMap((r) => r.cut), cx)) : null))
           .children(this.shelf("working", "Working", working, draw))
           .children(this.shelf("snoozed", "Snoozed", snoozed, draw))
           .children(this.shelf("settled", "Settled", settled, draw))
