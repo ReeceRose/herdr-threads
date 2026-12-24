@@ -61,6 +61,25 @@ export function threadName(c, program) {
   return program && !program.shell ? program.name : `Terminal ${c.name}`;
 }
 
+const MAX_NAME = 48;
+// The first line with something in it, cut at a word.
+export function nameOf(text) {
+  const line = (text.split("\n").find((l) => l.trim()) ?? "").trim().replace(/\s+/g, " ");
+  if (line.length <= MAX_NAME) return line;
+  const cut = line.slice(0, MAX_NAME - 1);
+  return `${cut.slice(0, cut.lastIndexOf(" ") > 20 ? cut.lastIndexOf(" ") : undefined)}…`;
+}
+
+/** Remembers a name a thread was given automatically, in shared "mt.auto"
+ *  (name -> when): the sidebar renames those as their conversation's title
+ *  changes. Call it before naming the tab. Names no tab has are dropped after
+ *  an hour, since a new tab takes a moment to appear. */
+export function autoNamed(name) {
+  const used = new Set(spaces().flatMap((s) => s.tabs.map((c) => c.name)));
+  const kept = Object.entries(shared("mt.auto") ?? {}).filter(([n, at]) => used.has(n) || Date.now() - at < 3600e3);
+  setShared("mt.auto", { ...Object.fromEntries(kept), [name]: Date.now() });
+}
+
 // Space colors, kept by space id in shared "space.colors": a theme
 // color name ("ansi6") or a picked #rrggbb. A space seen without one gets
 // the theme color fewest spaces use, once; Herdr's mods do the same in the

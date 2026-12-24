@@ -18,6 +18,8 @@ export function withImages(text, images) {
   return `${text}${text ? "\n\n" : ""}Attached image${images.length > 1 ? "s" : ""}, look at ${images.length > 1 ? "them" : "it"} first:\n${list}`;
 }
 
-/** The agent's command, allowed to read `dir` without asking. With "=", as the
- *  option would otherwise take the message for another folder. */
-export const canRead = (argv, dir) => (argv[0].split("/").pop() === "claude" ? [...argv, `--add-dir=${dir}`] : argv);
+/** The agent's command, allowed to read `dir` without asking. Not --add-dir:
+ *  Claude Code asks whether you trust the folder every time. The rule's extra
+ *  "/" makes the path absolute; "=", as the option would otherwise take the
+ *  message for another rule. */
+export const canRead = (argv, dir) => (argv[0].split("/").pop() === "claude" ? [...argv, `--allowedTools=Read(/${dir}/**)`] : argv);

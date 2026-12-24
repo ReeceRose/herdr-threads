@@ -8,7 +8,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, exec, props, closeOverlay, appHome, checking } from "herdr";
-import { R, paint, threadName } from "./ui.js";
+import { R, paint, threadName, autoNamed } from "./ui.js";
 
 // Agents with a searchable history: its key in history.py, its name, its
 // program keys in panes(), and the command that resumes a conversation.
@@ -165,6 +165,7 @@ export default class Search extends View {
     // Beside the project's other threads if it has a space here, else a new one.
     const tabs = new Map(panes().filter((p) => p.cwd === s.cwd).map((p) => [p.tab, p]));
     const w = spaces().find((x) => !x.machine && (x.folder === s.cwd || x.tabs.some((c) => tabs.has(c.id))));
+    if (s.title) autoNamed(s.title);
     if (w) run("tab.new", { space: w.id, folder: s.cwd, name: s.title, argv });
     else run("space.new", { machine: "", folder: s.cwd, tab: s.title, argv });
   }

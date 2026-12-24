@@ -9,7 +9,7 @@ assert.equal(copyName("/a/Screen Shot (1).png", "s1"), "s1-Screen-Shot-1-.png");
 assert.equal(withImages("fix", []), "fix");
 assert.equal(withImages("fix", [{ path: "/i/a.png" }]), "fix\n\nAttached image, look at it first:\n- /i/a.png");
 assert.equal(withImages("", [{ path: "/i/a.png", from: "/d/a.png" }, { path: "/i/b.png" }]), "Attached images, look at them first:\n- /i/a.png (copied from /d/a.png)\n- /i/b.png");
-assert.deepEqual(canRead(["/bin/claude", "--effort", "low"], "/i"), ["/bin/claude", "--effort", "low", "--add-dir=/i"]);
+assert.deepEqual(canRead(["/bin/claude", "--effort", "low"], "/i"), ["/bin/claude", "--effort", "low", "--allowedTools=Read(//i/**)"]);
 assert.deepEqual(canRead(["codex"], "/i"), ["codex"]);
 const dir = mkdtempSync(`${tmpdir()}/mt-images-`);
 for (const [name, days] of [["new.png", 0], ["kept.png", 2.9], ["old.png", 3.1]]) {

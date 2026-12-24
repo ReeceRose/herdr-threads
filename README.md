@@ -3,6 +3,7 @@
 All your Claude Code and Codex threads in one place, for the [Herdr](https://herdr.dev) app.
 
 - **Inbox**: see what's working, done or waiting for you, and which model each thread uses. Settle a thread to put it away while it keeps running; open it to bring it back.
+- **Titles**: a thread is called what its conversation is about, and follows it when you `/clear` and start on something else. Rename it yourself and your name stays.
 - **New thread**: pick a project, agent, effort level and worktree, then say what you want done. Paste or drop in images to attach them.
 - **New terminal**: the prompt icon opens a plain terminal beside the thread you're on.
 - **Filter**: with two or more projects open, show the threads of just one.

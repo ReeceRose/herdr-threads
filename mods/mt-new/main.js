@@ -16,13 +16,12 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
 import { spaces, focused, run, props, closeOverlay, shared, setShared, exec, knownAgents, pickFolder, readTextFile, appHome, home, checking, nextCommand, window as win } from "herdr";
 import { readdir } from "fs/promises";
-import { R, paint } from "./ui.js";
+import { R, paint, nameOf, autoNamed } from "./ui.js";
 import { levels, command } from "./effort.js";
 import { dirsFor, match, exact } from "./paths.js";
 import { isImage, copyName, withImages, canRead, oldCopies } from "./images.js";
 
 const KEPT = "mt.new"; // shared: { agent, worktree, draft, images, effort, project }
-const MAX_NAME = 48;
 const TERMINAL = { key: "shell", name: "Terminal", icon: "icons/shell.svg", tint: true, run: null };
 const IMAGES = "data/mt-new/images"; // in the app's folder, where image() can show them
 const I = (name) => `mods/mt-new/${name}.svg`;
@@ -30,13 +29,6 @@ const known = {}; // machine -> its installed agents, kept while the app runs: a
 const base = (path) => (path ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
 const tilde = (path) => (path?.startsWith(home()) ? `~${path.slice(home().length)}` : path ?? "");
 
-// The first line with something in it, cut at a word.
-function nameOf(text) {
-  const line = (text.split("\n").find((l) => l.trim()) ?? "").trim().replace(/\s+/g, " ");
-  if (line.length <= MAX_NAME) return line;
-  const cut = line.slice(0, MAX_NAME - 1);
-  return `${cut.slice(0, cut.lastIndexOf(" ") > 20 ? cut.lastIndexOf(" ") : undefined)}…`;
-}
 function branchOf(name) {
   const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 40).replace(/^-+|-+$/g, "");
   return slug || `thread-${Date.now().toString(36)}`;
@@ -458,6 +450,7 @@ export default class NewThread extends View {
           task = withImages(text.trim(), images);
         }
         const what = { argv, task };
+        if (name) autoNamed(name);
         if (this.worktree && this.canBranch()) {
           const folder = await this.addWorktree(p, name ?? "");
           run("space.new", { folder, machine: p.machine ?? "", tab: name, ...what });

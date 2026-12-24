@@ -352,18 +352,55 @@ def model_of(agent, path):
     return None
 
 
+def title_of(agent, path):
+    """What a conversation is called now: its title, else the first line you wrote."""
+    custom = ai = first = None
+    with open(path, "rb") as f:
+        for line in f:
+            # Transcripts are long: parse only the lines that can matter.
+            if not (b'-title"' in line or first is None and b'"user' in line):
+                continue
+            for r in record(line):
+                kind, p = r.get("type"), r.get("payload")
+                if agent == "claude" and kind == "custom-title":
+                    custom = r.get("customTitle") or custom
+                elif agent == "claude" and kind == "ai-title":
+                    ai = r.get("aiTitle") or ai
+                elif first is None:
+                    if agent == "claude" and kind == "user" and not any(r.get(k) for k in ("isMeta", "isSidechain", "isCompactSummary")):
+                        text = text_of((r.get("message") or {}).get("content"))
+                    elif agent == "codex" and isinstance(p, dict) and p.get("type") == "user_message":
+                        text = p.get("message") if isinstance(p.get("message"), str) else ""
+                    elif agent == "codex" and isinstance(p, dict) and p.get("type") == "message" and p.get("role") == "user":
+                        text = text_of(p.get("content"))
+                    else:
+                        continue
+                    text = typed(text)
+                    first = one_line(text.splitlines()[0]) if text else None
+            if agent == "codex" and first:
+                break  # it keeps no titles
+    return custom or ai or first
+
+
 def models():
-    """{"<terminal>": "<model>"} for the sessions open right now."""
-    out = {}
+    """The model and the title, by terminal, of the sessions open right now."""
+    models, titles, seen = {}, {}, set()
     for agent, _, terminal, path in open_sessions():
-        if path and terminal not in out:  # the first: later ones are its helpers
+        if path and terminal not in seen:  # the first: later ones are its helpers
             try:
                 model = model_of(agent, path)
+                title = title_of(agent, path)
             except OSError:
                 continue
+            if agent == "claude" or model:  # a Codex helper has no model
+                seen.add(terminal)
+            else:
+                continue
             if model:
-                out[terminal] = model
-    return out
+                models[terminal] = model
+            if title:
+                titles[terminal] = title
+    return {"models": models, "titles": titles}
 
 
 def main():
@@ -374,11 +411,11 @@ def main():
     a.add_argument("--sync", action="store_true", help="read changed transcripts first")
     a.add_argument("--live", action="store_true", help="also say which sessions are open")
     a.add_argument("--projects", action="store_true", help="only list the folders worked in")
-    a.add_argument("--models", action="store_true", help="only say which model each open session uses")
+    a.add_argument("--models", action="store_true", help="only say which model each open session uses, and its title")
     a.add_argument("--db", default=os.path.join(CACHE, "history.db"))
     a = a.parse_args()
     if a.models:
-        return json.dump({"models": models()}, sys.stdout)
+        return json.dump(models(), sys.stdout)
     db = connect(a.db)
     if a.projects:
         sync(db)

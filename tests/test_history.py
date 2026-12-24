@@ -119,6 +119,19 @@ class History(unittest.TestCase):
         self.assertEqual(h.model_of("codex", self.codex(turn("gpt-a"), turn("gpt-b"))), "gpt-b")
         self.assertIsNone(h.model_of("codex", self.codex(turn("gpt-a"), source={"subagent": "review"})))
 
+    def test_titles(self):
+        title = lambda kind, key, text: {"type": kind, key: text}
+        clear = ("user", "<command-name>/clear</command-name>")
+        self.assertIsNone(h.title_of("claude", self.claude("a", clear)))
+        said = [clear, ("user", "review my diff\nand commit"), ("user", "later")]
+        self.assertEqual(h.title_of("claude", self.claude("a", *said)), "review my diff")
+        ai = [title("ai-title", "aiTitle", "Old"), title("ai-title", "aiTitle", "Diff review")]
+        self.assertEqual(h.title_of("claude", self.claude("a", *said, extra=ai)), "Diff review")
+        named = [title("custom-title", "customTitle", "Mine"), *ai]
+        self.assertEqual(h.title_of("claude", self.claude("a", *said, extra=named)), "Mine")
+        item = lambda text: {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
+        self.assertEqual(h.title_of("codex", self.codex(item("<environment_context>x"), item("fix it"), item("more"))), "fix it")
+
 
 if __name__ == "__main__":
     unittest.main()

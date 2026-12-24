@@ -9,6 +9,8 @@
 // since it last changed; its name; its branch, its agent's model (read from the
 // transcript by mt-search's history.py, so from the first reply on, and only
 // on this computer) and the icons of what runs in it.
+// A thread New thread or Search named follows its conversation's title, read
+// the same way; one you renamed keeps your name.
 // A project is a repo, worked out from git (a worktree's space belongs
 // to its repo); a space outside git is its own. Quiet rows recede so the
 // ones that need you stand out. Hover a row to snooze, pin or settle it;
@@ -29,9 +31,10 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { spaces, panes, run, shared, setShared, openOverlay, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
-import { C, R, paint, compact, spaceColor, threadName } from "./ui.js";
+import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed } from "./ui.js";
 import { modelName } from "./model.js";
 import { changes } from "./motion.js";
+import { renames } from "./titles.js";
 import { shortcut } from "./keys.js";
 
 const PR = {
@@ -131,17 +134,23 @@ export default class Threads extends View {
     });
   }
 
-  // Asked again and again: /model changes it mid-thread.
+  // Asked again and again: /model changes it mid-thread, and /clear starts
+  // another conversation, with its own title.
   findModels(cx) {
     if (this.modeling || !panes().some((p) => p.terminal && p.program?.agent)) return;
     this.modeling = true;
     cx.spawn(async (cx) => {
       try {
         const r = await exec("python3", ["-I", `${appHome()}/mods/mt-search/history.py`, "--models"], { timeout: 30e3 });
-        const { models } = JSON.parse(r.stdout);
+        const { models, titles } = JSON.parse(r.stdout);
         if (JSON.stringify(models) !== JSON.stringify(this.models)) {
           this.models = models;
           cx.notify();
+        }
+        const tabs = spaces().flatMap((w) => w.tabs);
+        for (const { id, name } of renames(tabs, panes(), titles, shared("mt.auto") ?? {}, nameOf)) {
+          autoNamed(name);
+          run("tab.rename", { id, name });
         }
       } catch {} // the last answer stays
       this.modeling = false;
