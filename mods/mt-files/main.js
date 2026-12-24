@@ -1,3 +1,5 @@
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
 // my-threads' Files surface: the shown thread's repo as a tree on the
 // right (changed files tinted, M / U), the open file on the left as a code
 // view with highlighting. Type in "Search files" to filter by path. Lists

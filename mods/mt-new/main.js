@@ -1,17 +1,24 @@
-// New thread, as T3 Code's composer: write what you want done, Enter starts
-// an agent on it. Under the text: the project, the agent, and where it works
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
+// New thread: write what you want done, Enter starts
+// an agent on it. Under the text: the project, the agent, how hard it thinks
+// (its own default, for each new thread, unless picked) and where it works
 // (the current checkout, or a new worktree from a branch you pick). The
 // thread and the worktree's branch are named after the first line. Works from
 // any layout. Shift+Enter: a new line. Drop files in to add their paths. Esc
 // closes and keeps the draft. Projects are the open spaces' repos, then the
 // folders of past conversations (mt-search's history.py, if it is installed).
+// Typing in the picker also finds folders beside those, or any path.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, ScrollHandle } from "gpui-base";
-import { spaces, focused, run, props, closeOverlay, shared, setShared, exec, knownAgents, pickFolder, readTextFile, appHome, home, checking, nextCommand } from "herdr";
+import { spaces, focused, run, props, closeOverlay, shared, setShared, exec, knownAgents, pickFolder, readTextFile, appHome, home, checking, nextCommand, window as win } from "herdr";
+import { readdir } from "fs/promises";
 import { R, paint } from "./ui.js";
+import { levels, command } from "./effort.js";
+import { dirsFor, match, exact } from "./paths.js";
 
-const KEPT = "mt.new"; // shared: { agent, worktree, draft }
+const KEPT = "mt.new"; // shared: { agent, worktree, draft, effort }
 const MAX_NAME = 48;
 const TERMINAL = { key: "shell", name: "Terminal", icon: "icons/shell.svg", tint: true, run: null };
 const I = (name) => `mods/mt-new/${name}.svg`;
@@ -52,13 +59,15 @@ export default class NewThread extends View {
     const kept = shared(KEPT) ?? {};
     this.agentKey = kept.agent ?? null;
     this.worktree = kept.worktree === true;
+    this.effort = kept.effort ?? null; // null: the agent's default
     this.text = this.before = kept.draft ?? "";
-    this.projects = spaces().filter((s) => s.active).map((s) => this.entry(s, null));
+    this.projects = spaces().filter((s) => s.active).map((s) => this.entry({ ...s, folder: focused()?.cwd || s.folder }, null));
     this.project = this.projects[0] ?? null;
     this.branches = []; // the project's, newest first
     this.current = null; // the branch checked out there
     this.from = null; // the new worktree's base
-    this.open = null; // the shown picker: "project" | "agent" | "branch"
+    this.listing = {}; // folder -> the names of the folders in it
+    this.open = null; // the shown picker: "project" | "agent" | "effort" | "branch"
     this.at = 0;
     this.error = "";
     this.scroll = ScrollHandle.new();
@@ -75,12 +84,19 @@ export default class NewThread extends View {
     this.area.on("submit", (e, cx) => {
       if (!e?.shift) this.start(cx, this.entered());
     });
-    this.filter = InputState.new({ placeholder: "Filter…" });
+    this.filter = InputState.new({ placeholder: "Search…" });
     this.filter.on("change", (_e, cx) => {
       this.at = 0;
+      this.look(cx);
       cx.notify();
     });
-    this.filter.on("submit", (_e, cx) => this.choose(this.options()[this.at], cx));
+    // Wait for folders still being listed: Enter is for what they turn up.
+    this.filter.on("submit", (_e, cx) => {
+      cx.spawn(async (cx) => {
+        await this.looking;
+        this.choose(this.options()[this.at], cx);
+      });
+    });
     this.area.focus();
     if (checking()) return;
 
@@ -90,7 +106,7 @@ export default class NewThread extends View {
         const c = await nextCommand();
         if (c === "start") this.start(cx, this.area.value());
         else if (c === "worktree") this.toggle();
-        else if (c === "project" || c === "agent") this.show(this.open === c ? null : c);
+        else if (c === "project" || c === "agent" || (c === "effort" && levels(this.agent()).length)) this.show(this.open === c ? null : c);
         cx.notify();
       }
     });
@@ -108,7 +124,7 @@ export default class NewThread extends View {
 
   // What to remember; written only when it changed, since it redraws every mod.
   keep(draft = this.done ? "" : this.area.value()) {
-    const next = { agent: this.agentKey, worktree: this.worktree, draft };
+    const next = { agent: this.agentKey, worktree: this.worktree, draft, effort: this.done ? null : this.effort };
     if (JSON.stringify(next) !== JSON.stringify(shared(KEPT))) setShared(KEPT, next);
   }
 
@@ -132,9 +148,10 @@ export default class NewThread extends View {
   // One entry a repo: the shown space's checkout, else its main one's.
   async findProjects(cx) {
     const list = [...spaces()].sort((a, b) => b.active - a.active);
-    // The shown space: where its terminal is now, if that is a repo.
+    // The shown space: first where its terminal is now, which may be elsewhere.
     const at = focused()?.cwd;
-    const repos = await Promise.all(list.map(async (s) => (s.active && at && (await repoOf(at, s.machine))) || repoOf(s.folder, s.machine)));
+    if (list[0]?.active && at && at !== list[0].folder) list.splice(0, 1, { ...list[0], folder: at }, { ...list[0], active: false });
+    const repos = await Promise.all(list.map((s) => repoOf(s.folder, s.machine)));
     const found = new Map();
     list.forEach((s, i) => {
       const p = this.entry(s, repos[i]);
@@ -208,6 +225,11 @@ export default class NewThread extends View {
     return all.find((a) => a.key === this.agentKey) ?? all[0];
   }
 
+  // The picked effort, if this agent has it.
+  level() {
+    return levels(this.agent()).find((l) => l.level === this.effort)?.level ?? null;
+  }
+
   // Worktrees need a repo with a commit to start from.
   canBranch() {
     return Boolean(this.project?.main && this.branches.length);
@@ -230,13 +252,56 @@ export default class NewThread extends View {
     } else this.area.focus();
   }
 
+  // Where this machine's projects are: their siblings are likely ones too.
+  near() {
+    const dirs = this.projects.filter((p) => !p.machine).map((p) => (p.main ?? p.folder).replace(/\/[^/]*$/, ""));
+    return [...new Set(dirs)].filter((d) => d.startsWith(`${home()}/`));
+  }
+
+  // Lists the folders that what is typed needs, once each.
+  look(cx) {
+    if (this.open !== "project") return;
+    const dirs = dirsFor(this.filter.value().trim(), this.near(), home()).filter((d) => !(d in this.listing));
+    if (!dirs.length) return;
+    const one = async (dir) => {
+      try {
+        this.listing[dir] = (await readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
+      } catch {
+        this.listing[dir] = []; // not there, or not ours to read
+      }
+    };
+    this.looking = Promise.all(dirs.map(one));
+    cx.spawn(async (cx) => {
+      await this.looking;
+      cx.notify();
+    });
+  }
+
+  async use(folder, cx) {
+    const p = this.entry({ folder, name: base(folder), machine: null }, await repoOf(folder, null));
+    this.project = this.projects.find((x) => x.key === p.key) ?? p;
+    if (!this.projects.includes(this.project)) this.projects = [this.project, ...this.projects];
+    this.error = "";
+    this.picked(cx);
+    this.show(null);
+    cx.notify();
+  }
+
   options() {
+    const typed = this.filter.value().trim();
     const q = this.filter.value().trim().toLowerCase();
     let all = [];
     if (this.open === "project") {
       all = this.projects.map((p) => ({ key: p.key, label: p.name, note: [p.machine, tilde(p.folder)].filter(Boolean).join(" · "), icon: I("folder"), tint: true, on: p.key === this.project?.key, p }));
+      const have = new Set(this.projects.filter((p) => !p.machine).flatMap((p) => [p.folder, p.main]));
+      const found = match(typed, this.near(), home(), this.listing).filter((f) => !have.has(f));
+      all.push(...found.map((f) => ({ key: f, label: base(f) || f, note: tilde(f), icon: I("folder"), tint: true, folder: f, always: true })));
+      // A path typed out is what Enter takes.
+      const spelled = (o) => exact(typed, o.folder ?? (o.p.machine ? "" : o.p.folder), home());
+      all.sort((a, b) => spelled(b) - spelled(a));
       all.push({ key: "browse", label: "Choose a folder…", note: "", icon: I("folder-plus"), tint: true, browse: true, always: true });
     } else if (this.open === "agent") all = this.choices().map((a) => ({ key: a.key, label: a.name, note: "", icon: a.icon, tint: a.tint, on: a.key === this.agent()?.key, a }));
+    else if (this.open === "effort") all = levels(this.agent()).map((l) => ({ key: l.label, label: l.label, note: l.level ? "" : "the agent's own setting", icon: I("gauge"), tint: true, on: l.level === this.level(), effort: l }));
     else if (this.open === "branch") all = this.branches.map((b) => ({ key: b, label: b, note: b === this.current ? "current" : "", icon: I("git-branch"), tint: true, on: b === this.from, b }));
     return all.filter((o) => o.always || !q || `${o.label} ${o.note}`.toLowerCase().includes(q));
   }
@@ -246,21 +311,21 @@ export default class NewThread extends View {
     if (o.browse) {
       cx.spawn(async (cx) => {
         const folder = await pickFolder({ prompt: "Use folder" }).catch(() => null);
-        if (folder) {
-          const p = this.entry({ folder, name: base(folder), machine: null }, await repoOf(folder, null));
-          this.project = this.projects.find((x) => x.key === p.key) ?? p;
-          if (!this.projects.includes(this.project)) this.projects = [this.project, ...this.projects];
-          this.picked(cx);
-        }
+        if (folder) return this.use(folder, cx);
         this.show(null);
         cx.notify();
       });
+      return;
+    }
+    if (o.folder) {
+      cx.spawn(async (cx) => this.use(o.folder, cx));
       return;
     }
     if (o.p) {
       this.project = o.p;
       this.picked(cx);
     } else if (o.a) this.agentKey = o.a.key;
+    else if (o.effort) this.effort = o.effort.level;
     else this.from = o.b;
     this.error = "";
     this.show(null);
@@ -279,7 +344,7 @@ export default class NewThread extends View {
         if (!this.agent()) await this.findAgents(p.machine);
         const agent = this.agent();
         // An empty message starts the agent and leaves it waiting for you.
-        const what = { argv: agent.run ?? undefined, task: (agent.run && text.trim()) || undefined };
+        const what = { argv: command(agent, this.effort) ?? undefined, task: (agent.run && text.trim()) || undefined };
         if (this.worktree && this.canBranch()) {
           const folder = await this.addWorktree(p, name ?? "");
           run("space.new", { folder, machine: p.machine ?? "", tab: name, ...what });
@@ -401,8 +466,10 @@ export default class NewThread extends View {
 
   render() {
     const t = paint();
+    const mod = (win()?.platform ?? "macos") === "macos" ? "⌘" : "Ctrl+"; // as keys.json and keys.linux.json bind them
     const p = this.project;
     const agent = this.agent();
+    const efforts = levels(agent);
     const tree = this.worktree && this.canBranch();
     const ask = !agent ? "What should we do?" : agent.run ? `What should ${agent.name} do${p ? ` in ${p.name}` : ""}?` : "Name this terminal (optional)";
     const menu = (what) => ({ menu: true, on: this.open === what, click: () => this.show(this.open === what ? null : what) });
@@ -447,6 +514,7 @@ export default class NewThread extends View {
           .items_center()
           .child(this.pill(t, "mn-project", I("folder"), true, p?.name ?? "Choose a project", menu("project")))
           .child(this.pill(t, "mn-agent", agent?.icon, agent?.tint, agent?.name ?? "Finding agents…", menu("agent")))
+          .when(efforts.length > 0, (el) => el.child(this.pill(t, "mn-effort", I("gauge"), true, `Effort · ${efforts.find((l) => l.level === this.level()).label}`, menu("effort"))))
           .when(this.canBranch(), (el) =>
             el
               .child(this.pill(t, "mn-tree", I(tree ? "layers" : "git-branch"), true, tree ? "New worktree" : `Current · ${this.current ?? "detached"}`, { click: () => this.toggle() }))
@@ -486,9 +554,10 @@ export default class NewThread extends View {
           .text_size(11.5)
           .text_color(t.dim)
           .child(div().flex_1().min_w(0).truncate().child(note))
-          .child("⌘P project")
-          .child("⌘G agent")
-          .when(this.canBranch(), (el) => el.child("⌘B worktree")),
+          .child(`${mod}P project`)
+          .child(`${mod}G agent`)
+          .when(efforts.length > 0, (el) => el.child(`${mod}E effort`))
+          .when(this.canBranch(), (el) => el.child(`${mod}B worktree`)),
       );
   }
 }

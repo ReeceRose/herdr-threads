@@ -1,0 +1,16 @@
+{
+  "global": {
+    "ctrl-alt-n": "mod.open:mt-new"
+  },
+  "layout:my-threads": {
+    "ctrl-shift-k": "mod.open:mt-search",
+    "ctrl-shift-n": "mod.open:mt-new"
+  },
+  "mod:mt-new": {
+    "ctrl-enter": "mt-new.start",
+    "ctrl-p": "mt-new.project",
+    "ctrl-g": "mt-new.agent",
+    "ctrl-e": "mt-new.effort",
+    "ctrl-b": "mt-new.worktree"
+  }
+}

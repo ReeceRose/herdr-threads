@@ -1,53 +1,48 @@
 # herdr-threads
 
-My version of the [Threads](https://herdr.dev/layouts/herdrdev/threads/) layout for the
-Herdr app. It installs as `my-threads`, beside the original.
+All your Claude Code and Codex threads in one place, for the [Herdr](https://herdr.dev) app.
 
-## What's in it
-
-- **`my-threads`, the layout**: every tab in every space as one inbox of threads.
-- **`mt-new`, New thread** (`cmd-n` in the layout, `cmd-shift-n` anywhere): write what you
-  want done and press Enter. Pick the project, the agent, and the current checkout or a
-  new worktree; the thread and branch are named after your first line. Closing it keeps
-  the draft.
-- **`mt-search`, Search** (`cmd-k` or `cmd-p` in the layout): open threads, and every past
-  Claude Code and Codex conversation on this computer by what was said in it. Enter goes
-  to a thread or resumes a conversation.
-
-New thread and Search work in any layout; the command palette lists both.
-
-Changed from the original: **Settle closes the thread** (its tab and terminals; a busy
-agent asks for a second click), and the message box under the terminal is gone.
-
-## Look
-
-The layout's gear opens Settings > Look. The theme there recolors everything; under it,
-this layout has its own options: accent, corners, compact threads and the header band.
-In code, all of that is `shared/ui.js`; the options are declared in
-`layouts/my-threads.json`.
+- **Inbox**: see what's working, done or waiting for you. Settle a thread to close it and its terminals.
+- **New thread**: pick a project, agent, effort level and worktree, then say what you want done.
+- **Search**: find any past conversation by what was said, and resume it.
+- **Colors**: choose a preset or make your own with a color wheel.
 
 ## Install
 
-    ./install.py               # the layout and its mods
-    ./install.py --mods-only   # New thread and Search, for the layout you have
+Requires Herdr, `git` and `python3`. Add `gh` for pull requests.
 
-Copies them into `~/.config/herdr-app`, adds shortcuts to `keys.json` without replacing
-any you have, and checks every mod. Then:
+```sh
+git clone git@github.com:ReeceRose/herdr-threads.git
+cd herdr-threads
+./install.py
+herdr-app do layout.switch --name my-threads
+```
 
-    herdr-app do layout.switch --name my-threads
+To add only New thread and Search to another layout, run `./install.py --mods-only`.
 
-Edit here and run it again; the app reloads by itself.
+## Shortcuts
 
-## Search index
+| | macOS | Linux |
+| --- | --- | --- |
+| New thread | `⌘N` | `Ctrl+Shift+N` |
+| New thread, from any layout | `⌘⇧N` | `Ctrl+Alt+N` |
+| Search | `⌘K` | `Ctrl+Shift+K` |
 
-`mods/mt-search/history.py` reads `~/.claude/projects` and `~/.codex/sessions` (never
-writes there) and keeps an index in `~/.cache/herdr-threads/history.db`, readable only by
-you. It contains conversation text; delete it any time, it is rebuilt. To add an agent,
-add it to `AGENTS` in `history.py` and in `main.js`.
+In New thread, use `⌘` or `Ctrl` with `P` for project, `G` for agent, `E` for effort and `B` for worktree.
 
-    python3 tests/test_history.py; python3 tests/test_install.py
+## Privacy
 
-## Credit
+Search only reads your conversations. Its index stays on your computer, in `~/.cache/herdr-threads`, and is safe to delete.
 
-Based on `threads` from [herdrdev/herdr-layout-examples](https://github.com/herdrdev/herdr-layout-examples)
-(Apache-2.0, see LICENSE); the first commit is the unmodified original.
+## Development
+
+Edit the files here, then run `./install.py` again. Herdr reloads by itself.
+
+```sh
+for t in tests/*.py; do python3 "$t"; done
+for t in tests/*.mjs; do node "$t"; done
+```
+
+## License
+
+[Apache 2.0](LICENSE). See [NOTICE](NOTICE).

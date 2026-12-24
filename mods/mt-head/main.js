@@ -1,3 +1,5 @@
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
 // my-threads' top: on the left the brand over the sidebar (the name; the layout
 // paints the blue band), in the middle "project / thread" over the
 // terminal (the project is the repo, from git), and on the right three

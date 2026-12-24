@@ -1,15 +1,14 @@
 // The look every mod here shares. install.py copies this file into each mod
 // (a mod can only import from its own folder), so edit it in shared/.
 //
-// Colors are the theme's, so Settings > Look changes everything at once. The
-// layout's own options there (layouts/my-threads.json) add an accent, corners
-// and density; in another layout those are the defaults.
+// Colors are the theme's: whatever is picked in Settings > Look, or made in
+// Colors (mt-colors). The layout's own options there (layouts/my-threads.json)
+// add corners and density; in another layout those are the defaults.
 //
 // Call paint() first in render(): it reads the look, and C and R follow.
 
 import { theme, layoutOptions, spaces, shared, setShared } from "herdr";
 
-const ACCENTS = { blue: "#60a5fa", violet: "#a78bfa", green: "#4ade80", orange: "#fb923c", pink: "#f472b6" };
 const CORNERS = { round: 1, subtle: 0.5, square: 0 };
 const alpha = (color, aa) => color.slice(0, 7) + aa;
 
@@ -20,13 +19,12 @@ let corners = 1;
 /** A corner radius, as the person likes them. */
 export const R = (px) => Math.round(px * corners);
 
-/** Reads the look. Returns the theme, with the chosen accent. */
+/** Reads the look. Returns the theme. */
 export function paint() {
   const o = layoutOptions() ?? {};
   corners = CORNERS[o.corners] ?? 1;
   compact = o.compact === true;
-  const t = { ...theme() };
-  if (ACCENTS[o.accent]) Object.assign(t, { accent: ACCENTS[o.accent], accent_foreground: "#09090b" });
+  const t = theme();
   C = {
     bg: t.surface,
     field: t.background,

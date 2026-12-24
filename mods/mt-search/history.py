@@ -21,6 +21,7 @@ import subprocess
 import sys
 
 SCHEMA = 2  # raise it when parsing changes: everything is read again
+PROC = "/proc"  # Linux; elsewhere ps and lsof say the same
 START, END = "\x02", "\x03"  # around the matching words in a snippet
 HOME = os.path.expanduser("~")
 CLAUDE = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(HOME, ".claude")
@@ -252,8 +253,30 @@ def output(*argv):
 
 def terminal_of(pid):
     """The herdr terminal a process runs in: core puts it in its environment."""
-    m = re.search(r"(?:^|\s)HC_TERMINAL_ID=(\S+)", output("ps", "eww", "-o", "command=", "-p", str(pid)))
+    try:
+        with open(f"{PROC}/{pid}/environ", encoding="utf-8", errors="replace") as f:
+            env = f.read().replace("\0", "\n")
+    except OSError:  # no /proc on macOS
+        env = output("ps", "eww", "-o", "command=", "-p", str(pid))
+    m = re.search(r"(?:^|\s)HC_TERMINAL_ID=(\S+)", env)
     return m and m.group(1)
+
+
+def codex_files():
+    """(pid, path) of the files Codex has open: its transcripts, among others."""
+    if os.path.isdir(PROC):
+        for fd in glob.glob(f"{PROC}/[0-9]*/fd/*"):  # other people's can't be listed
+            try:
+                yield fd.split("/")[-3], os.readlink(fd)
+            except OSError:
+                continue
+        return
+    pid = None
+    for line in output("lsof", "-a", "-c", "codex", "-u", str(os.getuid()), "-Fn").splitlines():
+        if line.startswith("p"):
+            pid = line[1:]
+        elif line.startswith("n") and pid:
+            yield pid, line[1:]
 
 
 def live():
@@ -269,15 +292,11 @@ def live():
         if t:
             out[f"claude:{s.get('sessionId')}"] = t
     # Codex holds its transcript open.
-    pid = None
-    for line in output("lsof", "-a", "-c", "codex", "-u", str(os.getuid()), "-Fn").splitlines():
-        if line.startswith("p"):
-            pid = line[1:]
-        m = re.search(r"/rollout-.*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", line)
-        if m and pid:
-            t = terminal_of(pid)
-            if t:
-                out[f"codex:{m.group(1)}"] = t
+    for pid, path in codex_files():
+        m = re.search(r"/rollout-.*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", path)
+        t = m and terminal_of(pid)
+        if t:
+            out[f"codex:{m.group(1)}"] = t
     return out
 
 

@@ -1,3 +1,5 @@
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
 // my-threads' sidebar: every tab of every space as one inbox
 // of work. Pinned on top, then active (newest first; activity never
 // reshuffles), then the snoozed and settled shelves, folded. A row: its
@@ -127,10 +129,11 @@ export default class Threads extends View {
   }
 
   // A thread's project: the repo where its terminal is now (you cd'd there),
-  // else its space's, else the space itself. Colored as the first space of that repo.
+  // or the space itself when that is outside git. Colored as the first space of that repo.
   project(w, c, all) {
     const where = this.lead(c, all)?.cwd;
-    const r = (where && this.repos[JSON.stringify([w.machine ?? null, where])]) || this.repos[JSON.stringify([w.machine ?? null, w.folder])];
+    const at = where && this.repos[JSON.stringify([w.machine ?? null, where])];
+    const r = at === undefined || !where ? this.repos[JSON.stringify([w.machine ?? null, w.folder])] : at;
     if (!r) return { key: w.id, name: w.name, first: w, machine: w.machine };
     const first = spaces().find((s) => this.repos[JSON.stringify([s.machine ?? null, s.folder])]?.key === r.key) ?? w;
     return { key: r.key, name: r.name, first, machine: w.machine };
@@ -494,8 +497,8 @@ export default class Threads extends View {
           .border_t(1)
           .border_color(C.line)
           .child(this.button("mt-settings", "", "settings", () => run("app.settings", { section: "look" })))
-          .child(this.button("mt-keys", "", "keyboard", () => run("app.help")))
-          .child(this.button("mt-layout", "", "layers", () => run("layout.switch"))),
+          .child(this.button("mt-palette", "", "palette", () => run("mod.open", { name: "mt-colors" })))
+          .child(this.button("mt-keys", "", "keyboard", () => run("app.help"))),
       );
   }
 }

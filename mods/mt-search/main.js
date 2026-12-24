@@ -1,4 +1,4 @@
-// Search, as T3 Code's command palette: every open thread, whatever runs in
+// Search: every open thread, whatever runs in
 // it, and every past Claude Code and Codex conversation on this computer, by
 // what was said in it. Open threads come first; Enter goes there. A past
 // conversation resumes in a new tab, in its folder. Empty, it lists what you

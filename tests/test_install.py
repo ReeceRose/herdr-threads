@@ -19,6 +19,12 @@ class Merge(unittest.TestCase):
     def test_empty_file(self):
         self.assertEqual(json.loads(install.merge("{}", {"global": {"a": "b"}})), {"global": {"a": "b"}})
 
+    def test_both_systems_reach_the_same_commands(self):
+        def commands(name):
+            with open(f"{install.REPO}/{name}") as f:
+                return {section: set(keys.values()) - {"overlay.close"} for section, keys in json.load(f).items()}
+        self.assertEqual(commands("keys.json"), commands("keys.linux.json"))
+
 
 if __name__ == "__main__":
     unittest.main()

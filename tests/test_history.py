@@ -99,6 +99,15 @@ class History(unittest.TestCase):
         self.assertEqual(len(self.find('"quoted" AND(')), 0)
         self.assertEqual(len(self.find('"quoted"*')), 1)
 
+    def test_live_codex_from_proc(self):
+        os.makedirs(f"{self.dir}/proc/42/fd")
+        os.symlink(f"/x/rollout-2026-01-01-{SID}.jsonl", f"{self.dir}/proc/42/fd/7")
+        os.symlink("/dev/null", f"{self.dir}/proc/42/fd/0")
+        self.write("proc/42/environ", ["A=1\0HC_TERMINAL_ID=t9\0B=2"])
+        before, h.PROC = h.PROC, f"{self.dir}/proc"
+        self.addCleanup(setattr, h, "PROC", before)
+        self.assertEqual(h.live(), {f"codex:{SID}": "t9"})
+
 
 if __name__ == "__main__":
     unittest.main()

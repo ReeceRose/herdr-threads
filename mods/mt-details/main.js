@@ -1,3 +1,5 @@
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
 // my-threads' thread details: a card floating over the terminal's
 // top right, shown by the header's details toggle (shared "mt.details").
 // For the shown thread's folder: where it is, open it in your editor, the

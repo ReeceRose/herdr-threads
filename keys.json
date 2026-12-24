@@ -11,6 +11,7 @@
     "cmd-enter": "mt-new.start",
     "cmd-p": "mt-new.project",
     "cmd-g": "mt-new.agent",
+    "cmd-e": "mt-new.effort",
     "cmd-b": "mt-new.worktree",
     "cmd-w": "overlay.close"
   }

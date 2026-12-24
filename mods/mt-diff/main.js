@@ -1,3 +1,5 @@
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
 // my-threads' diff panel: what changed in the shown tab's folder
 // since the last commit (staged, unstaged and new files). The top says the
 // totals; each file says how much changed; click one to read its diff,

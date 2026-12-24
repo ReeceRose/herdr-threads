@@ -1,0 +1,6 @@
+herdr-threads
+
+This is a modified version of the "threads" layout from
+https://github.com/herdrdev/herdr-layout-examples (commit 0ec9676), licensed
+under the Apache License, Version 2.0. The first commit in this repository is
+the unmodified original; the later ones are the changes.

@@ -1,3 +1,5 @@
+// Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
+//
 // The top of my-threads' right panel: Files and Diff as
 // tabs (they pick the child of the layout's "panel-body" stack), and close
 // (hides the "panel" column). Add a surface: a block in that stack and a
