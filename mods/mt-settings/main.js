@@ -9,13 +9,14 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { writeFile } from "fs/promises";
-import { run, props, closeOverlay, appHome, readTextFile, layout, layoutOptions, shared, setShared, checking } from "herdr";
+import { run, props, closeOverlay, appHome, readTextFile, layout, layoutOptions, settings, shared, setShared, checking } from "herdr";
 import { R, paint } from "./ui.js";
 import { PRESETS } from "./presets.js";
 import { shownColors, savedColors, saveColors, presetOf, ours } from "./palette.js";
 import { sections, columns, withOption } from "./options.js";
 
 const PATH = () => `${appHome()}/settings.json`;
+const AROUND = 120; // the head, the foot and a little of the window above and below
 const own = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()); // else it drags the window
 
 export default class Settings extends View {
@@ -220,6 +221,7 @@ export default class Settings extends View {
     const sides = columns(groups);
     if (!sides.length) sides.push([]);
     if (!checking()) this.follow(cx);
+    const room = (globalThis.window?.viewport_size?.().height ?? 900) / (settings().zoom || 1) - AROUND;
     return v_flex()
       .id("mt-settings")
       .track_focus(this.handle)
@@ -247,12 +249,10 @@ export default class Settings extends View {
           .child(this.button(t, "mst-close", svg("mods/mt-threads/x.svg").size(15), () => this.close())),
       )
       .when(groups.length === 0, (el) => el.child(div().px(16).pb(14).text_color(t.muted).child("This layout has no options.")))
-      // Side by side, so that everything shows at once.
+      // Side by side, so that everything shows at once; in a low window, it scrolls.
       .child(
-        h_flex()
+        div().id("mst-options").max_h(Math.max(200, room)).border_t(1).border_color(t.border).overflow_y_scroll().child(h_flex()
           .items_stretch()
-          .border_t(1)
-          .border_color(t.border)
           .children(sides.map((column, i) =>
             v_flex()
               .flex_1()
@@ -260,7 +260,7 @@ export default class Settings extends View {
               .when(i > 0, (el) => el.border_l(1).border_color(t.border))
               .children(column.map(([title, rows], n) => this.group(t, title, rows, now, n > 0)))
               .when(i === sides.length - 1, (el) => el.child(this.palette(t, column.length > 0))),
-          )),
+          ))),
       )
       .when(Boolean(this.error), (el) => el.child(div().px(16).pb(10).text_size(12).text_color(t.blocked).child(this.error)))
       .child(

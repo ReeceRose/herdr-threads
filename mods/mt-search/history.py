@@ -534,16 +534,22 @@ def title_of(agent, path):
     return custom or ai or first, bool(custom)
 
 
+def written(r):
+    """When a transcript's record was written, in seconds, or None."""
+    try:
+        return datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp()
+    except (KeyError, AttributeError, ValueError):
+        return None
+
+
 def last_said(agent, path):
     """When the last message of a transcript was written, in ms. Its file's own
     time also changes when a conversation is only opened."""
     for r in backwards(path):
         said = r.get("type") in ("user", "assistant") and not r.get("isMeta") if agent == "claude" else r.get("type") == "response_item"
-        if said and isinstance(r.get("timestamp"), str):
-            try:
-                return int(datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp() * 1000)
-            except ValueError:
-                continue
+        when = written(r) if said else None
+        if when is not None:
+            return int(when * 1000)
     return None
 
 
@@ -561,53 +567,55 @@ LISTED = 600  # seconds a finished subagent stays listed
 LOST = 3600  # and an unfinished one that says nothing
 
 
-def endings(path):
+def endings(path, since):
     """{subagent: (when, how)}, from the notices Claude Code gives a conversation
-    when one ends. One that was stopped isn't marked finished in its own files."""
+    when one ends. One that was stopped isn't marked finished in its own files.
+    Only read back to `since`: a transcript can be long, and this runs often."""
     out = {}
-    with open(path, "rb") as f:
-        for line in f:
-            if b'"queue-operation"' not in line or b"<task-notification>" not in line:
-                continue
-            for r in record(line):
-                text = r.get("content")
-                if r.get("type") != "queue-operation" or not isinstance(text, str):
-                    continue
-                task, how = (re.search(rf"<{tag}>([^<]+)</{tag}>", text) for tag in ("task-id", "status"))
-                try:
-                    if task and how:
-                        out[f"agent-{task.group(1)}"] = (datetime.datetime.fromisoformat(r["timestamp"].replace("Z", "+00:00")).timestamp(), how.group(1))
-                except (KeyError, AttributeError, ValueError):
-                    continue
+    for r in backwards(path):
+        when = written(r)
+        if when is None:
+            continue
+        if when < since - 60:  # records can be a little out of order
+            break
+        text = r.get("content")
+        if r.get("type") != "queue-operation" or not isinstance(text, str) or "<task-notification>" not in text:
+            continue
+        task, how = (re.search(rf"<{tag}>([^<]+)</{tag}>", text) for tag in ("task-id", "status"))
+        if task and how:
+            out.setdefault(f"agent-{task.group(1)}", (when, how.group(1)))  # the last one counts
     return out
 
 
 def subagents(path):
     """The subagents of a Claude Code conversation that are at work or were just now, oldest first."""
-    out = []
-    ended = None  # only read if one may have been stopped
+    found = []
     for meta in glob.glob(os.path.join(glob.escape(path[:-6]), "subagents", "**", "agent-*.meta.json"), recursive=True):
         said = meta[: -len(".meta.json")] + ".jsonl"
         try:
             changed = os.path.getmtime(said)
-            since = time.time() - changed
-            if since > LOST:
+            if time.time() - changed > LOST:
                 continue
             with open(meta, encoding="utf-8") as f:
                 m = json.load(f)
-            if not isinstance(m, dict):
-                continue
-            name = os.path.basename(meta)[: -len(".meta.json")]
-            state = "done" if m.get("finished") else "quiet" if since > QUIET else "working"
-            if state != "done":
-                ended = endings(path) if ended is None else ended
-                when, how = ended.get(name, (0, ""))
-                if when > changed - 5:  # else it was resumed since
-                    state = "done" if how == "completed" else "stopped"
-            if state in ("done", "stopped") and since > LISTED:
-                continue
-            started = next((r["timestamp"] for r in records(said) if isinstance(r.get("timestamp"), str)), "")
         except (OSError, ValueError):
+            continue
+        if isinstance(m, dict):
+            found.append((os.path.basename(meta)[: -len(".meta.json")], m, said, changed))
+    open_ones = [changed for _, m, _, changed in found if not m.get("finished")]
+    ended = endings(path, min(open_ones)) if open_ones else {}
+    out = []
+    for name, m, said, changed in found:
+        since = time.time() - changed
+        state = "done" if m.get("finished") else "quiet" if since > QUIET else "working"
+        when, how = ended.get(name, (0, ""))
+        if state != "done" and when > changed - 5:  # else it was resumed since
+            state = "done" if how == "completed" else "stopped"
+        if state in ("done", "stopped") and since > LISTED:
+            continue
+        try:
+            started = next((r["timestamp"] for r in records(said) if isinstance(r.get("timestamp"), str)), "")
+        except OSError:
             continue
         out.append((started, {
             "id": name,

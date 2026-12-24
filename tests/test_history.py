@@ -250,6 +250,14 @@ class History(unittest.TestCase):
         self.agent("5", {"description": "5"}, age=h.LISTED + 1)
         self.assertEqual({a["name"]: a["state"] for a in h.subagents(main)}, {"1": "stopped", "2": "working", "3": "done", "4": "working"})
 
+    def test_endings_reads_only_as_far_back_as_asked(self):
+        def notice(name, how, minute):
+            return {"type": "queue-operation", "timestamp": f"2026-01-01T01:{minute:02}:00Z", "content": f"<task-notification><task-id>{name}</task-id><status>{how}</status>"}
+        path = self.claude("a", extra=[notice("1", "killed", 1), notice("2", "killed", 20), notice("2", "completed", 30), {"type": "mode"}])
+        at = h.written(notice("", "", 20))
+        self.assertEqual(h.endings(path, at), {"agent-2": (at + 600, "completed")})
+        self.assertEqual(set(h.endings(path, at - 3600)), {"agent-1", "agent-2"})
+
     def test_subagent(self):
         use = lambda name, **given: {"type": "tool_use", "name": name, "input": given}
         said = lambda *blocks: {"type": "assistant", "isSidechain": True, "message": {"content": list(blocks)}}
