@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Threads settings", "overlay": { "kind": "window", "frame": "none", "width": 480 }, "palette": [{ "title": "Threads settings", "command": "mod.open", "args": { "name": "mt-settings" }, "words": "layout mods options preferences settled working compact corners" }] }

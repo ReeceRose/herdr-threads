@@ -14,7 +14,7 @@
 import { View, div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { spaces, panes, run, shared, props, layout, window as win, setShared, exec } from "herdr";
-import { C, R, paint, spaceColor } from "./ui.js";
+import { C, R, paint, spaceColor, threadName } from "./ui.js";
 
 const I = (name) => `mods/mt-threads/${name}.svg`;
 
@@ -108,7 +108,7 @@ export default class Head extends View {
   crumbs(t, w, cx) {
     const p = spaces().find((x) => x.active);
     const c = p?.tabs.find((x) => x.active);
-    const toggle = (id, icon, on, onClick) => button(id, icon, "", onClick, on, false);
+    const toggle = (id, icon, name, on, onClick) => button(id, icon, "", onClick, on, false).tooltip(name).accessibility_label(name);
     return h_flex()
       .size_full()
       .pl(20)
@@ -121,15 +121,15 @@ export default class Head extends View {
           .child(div().w(10).h(10).rounded(R(3)).bg(spaceColor(t, p)))
           .child(div().text_color(C.muted).child(this.project(p, cx)))
           .child(div().text_color(C.dim).child("/"))
-          .child(div().flex_1().truncate().font_medium().text_color(C.text).child(c?.name ?? "")),
+          .child(div().flex_1().truncate().font_medium().text_color(C.text).child(threadName(c, drawer().lead?.program))),
       )
       .when(!p, (el) => el.child(div().flex_1()))
       .child(
         h_flex()
           .gap(2)
-          .child(toggle("mt-h-details", "file-text", shared("mt.details") === true, () => setShared("mt.details", shared("mt.details") !== true)))
-          .child(toggle("mt-h-drawer", "panel-bottom", drawer().open, toggleDrawer))
-          .child(toggle("mt-h-panel", "panel-right", shown(layout(), "panel"), () => run("layout.toggle", { id: "panel" }))),
+          .child(toggle("mt-h-details", "file-text", "Thread details", shared("mt.details") === true, () => setShared("mt.details", shared("mt.details") !== true)))
+          .child(toggle("mt-h-drawer", "panel-bottom", "Terminal below", drawer().open, toggleDrawer))
+          .child(toggle("mt-h-panel", "panel-right", "Files and changes", shown(layout(), "panel"), () => run("layout.toggle", { id: "panel" }))),
       )
       .when(Boolean(w.buttons), (el) =>
         el.child(

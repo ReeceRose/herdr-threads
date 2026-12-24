@@ -2,26 +2,37 @@
 //
 // my-threads' sidebar: every tab of every space as one inbox
 // of work. Pinned on top, then active (newest first; activity never
-// reshuffles), then the snoozed and settled shelves, folded. A row: its
+// reshuffles), then the shelves: working (its agent is busy; the option
+// "working"), snoozed and settled. A shelf stays folded or open as you left
+// it; folded, it hides all its rows. A row: its
 // project, its status (needs you, done, working for how long) or how long
-// since it last changed; its name; its branch and the icons of what runs in
-// it. A project is a repo, worked out from git (a worktree's space belongs
+// since it last changed; its name; its branch, its agent's model (read from the
+// transcript by mt-search's history.py, so from the first reply on, and only
+// on this computer) and the icons of what runs in it.
+// A project is a repo, worked out from git (a worktree's space belongs
 // to its repo); a space outside git is its own. Quiet rows recede so the
 // ones that need you stand out. Hover a row to snooze, pin or settle it;
-// right-click for the tab menu. Search opens mt-search; the filter narrows
-// the list to one project; + folder adds a project (a space), the pen a new
-// thread. A branch with a pull request shows its number and state (from
+// right-click for the tab menu. Search opens mt-search; the filter (there
+// once you have two projects) narrows the list to one, named under Search until
+// you clear it; the prompt opens a plain terminal, the pen a new thread. A branch with a pull request shows its number and state (from
 // `gh`, refreshed every few minutes); click it to open. Pins and snoozes
 // are this layout's own (shared "mt.pins", "mt.snoozed"); a snoozed thread
-// wakes on time or when its agent needs you. Settling closes the thread: its
-// tab goes and its terminals end (a busy agent's asks for a second click).
-// Search finds the conversation again and resumes it. The settled shelf only
-// holds tabs another layout put away while still running.
+// wakes on time or when its agent needs you. Settling puts the thread on the
+// settled shelf, still running: opening it, or its agent needing you, brings it
+// back (Herdr's tab.settle), and Close there ends it. With the option "settled"
+// off, the row's button is Close instead: the tab goes and its terminals end (a
+// busy agent's asks for a second click). Search finds a closed conversation again
+// and resumes it. The options are set in mt-settings.
+// A busy agent's icon spins; a row that changes shelf slides in, and one that
+// is done or needs you lights up once in that color (the option "motion").
 
 import { View, div, svg, image } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, run, shared, setShared, openOverlay, exec, window as win } from "herdr";
-import { C, R, paint, compact, spaceColor } from "./ui.js";
+import { v_flex, h_flex, Popover } from "gpui-base";
+import { spaces, panes, run, shared, setShared, openOverlay, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
+import { C, R, paint, compact, spaceColor, threadName } from "./ui.js";
+import { modelName } from "./model.js";
+import { changes } from "./motion.js";
+import { shortcut } from "./keys.js";
 
 const PR = {
   OPEN: { icon: "git-pull-request", color: "add" },
@@ -29,6 +40,8 @@ const PR = {
   CLOSED: { icon: "git-pull-request-closed", color: "del" },
 };
 const PR_EVERY = 180e3;
+const MODELS_EVERY = 10e3;
+const FRESH = 50; // long enough for a changed row's first frame to be drawn
 const DEFAULT_BRANCHES = ["main", "master", "trunk", "develop"];
 const I = (name) => `mods/mt-threads/${name}.svg`;
 
@@ -75,16 +88,18 @@ function glyph(p, size, color) {
 export default class Threads extends View {
   init(_props, cx) {
     this.hover = null;
-    this.showSettled = false;
-    this.showSnoozed = false;
+    this.open = Object.fromEntries(["working", "snoozed", "settled"].map((s) => [s, (localStorage.getItem(`open.${s}`) ?? String(s === "working")) === "true"]));
     this.snoozing = null; // the row showing its snooze choices
-    this.stopping = null; // the busy row whose Settle was clicked once
+    this.stopping = null; // the busy row whose Close was clicked once
     this.picking = false;
     this.repos = {}; // folder -> { key, name } | null
 
     this.prs = {}; // "folder|branch" -> { number, state, url } | null
     this.asked = {}; // "folder|branch" -> when
     this.queue = [];
+    this.seen = {}; // tab -> its row at the last render
+    this.fresh = {}; // tab -> what just changed, for the first frame of its animation
+    this.models = {}; // terminal -> its agent's model
     // Durations tick: by the second while one shows seconds ("Working 12s"),
     // else twice a minute ("3m"). Each tick redraws this whole list.
     this.ticks = 0;
@@ -94,6 +109,43 @@ export default class Threads extends View {
       if (seconds || ++this.ticks % 30 === 0) cx.notify();
     });
     cx.timer.every(1500, (cx) => this.lookup(cx));
+    this.findModels(cx);
+    cx.timer.every(MODELS_EVERY, (cx) => this.findModels(cx));
+  }
+
+  // The option "motion": all, spinner (only that) or off.
+  motion() {
+    return layoutOptions()?.motion ?? "all";
+  }
+
+  // Rows that just changed are drawn once at the start of their animation;
+  // the next render gives the end, and the app animates natively in between.
+  notice(rows, cx) {
+    const found = changes(this.seen, rows);
+    this.seen = Object.fromEntries(rows.map((r) => [r.id, r]));
+    if (this.motion() !== "all" || !Object.keys(found).length) return;
+    Object.assign(this.fresh, found);
+    cx.timer.after(FRESH, (cx) => {
+      for (const [id, change] of Object.entries(found)) if (this.fresh[id] === change) delete this.fresh[id];
+      cx.notify();
+    });
+  }
+
+  // Asked again and again: /model changes it mid-thread.
+  findModels(cx) {
+    if (this.modeling || !panes().some((p) => p.terminal && p.program?.agent)) return;
+    this.modeling = true;
+    cx.spawn(async (cx) => {
+      try {
+        const r = await exec("python3", ["-I", `${appHome()}/mods/mt-search/history.py`, "--models"], { timeout: 30e3 });
+        const { models } = JSON.parse(r.stdout);
+        if (JSON.stringify(models) !== JSON.stringify(this.models)) {
+          this.models = models;
+          cx.notify();
+        }
+      } catch {} // the last answer stays
+      this.modeling = false;
+    });
   }
 
   // New folders only: a folder's repo doesn't change. Asked on render too,
@@ -139,11 +191,23 @@ export default class Threads extends View {
     return { key: r.key, name: r.name, first, machine: w.machine };
   }
 
-  // Settling closes the thread: the tab goes and its terminals end. An agent
+  settle(w, c) {
+    if (layoutOptions().settled === false) return this.end(w, c);
+    run("tab.settle", { id: c.id });
+    this.forget(c.id);
+  }
+
+  // Its pin and snooze.
+  forget(id) {
+    if (this.pins().includes(id)) this.togglePin(id);
+    if (this.snoozed()[id]) this.snooze(id, null);
+  }
+
+  // Closes the thread: the tab goes and its terminals end. An agent
   // in the middle of something is only stopped on a second click. A linked
   // worktree's last thread offers to remove the worktree (the `worktree`
   // dialog; Esc keeps it), by folder: its space closes with the last tab.
-  settle(w, c) {
+  end(w, c) {
     if ((c.status === "working" || c.status === "blocked") && this.stopping !== c.id) {
       this.stopping = c.id;
       return;
@@ -152,8 +216,7 @@ export default class Threads extends View {
     const linked = this.repos[JSON.stringify([w.machine ?? null, w.folder])]?.linked;
     const last = w.tabs.every((x) => x.id === c.id);
     run("tab.close", { id: c.id, confirmed: true });
-    if (this.pins().includes(c.id)) this.togglePin(c.id);
-    if (this.snoozed()[c.id]) this.snooze(c.id, null);
+    this.forget(c.id);
     if (last && linked) openOverlay({ mod: "worktree", kind: "dialog", width: 440, height: 190, props: { folder: w.folder, machine: w.machine, action: "remove" } });
   }
 
@@ -236,7 +299,7 @@ export default class Threads extends View {
   status(c) {
     if (c.status === "blocked") return { icon: "message-circle-question", label: "Needs you", color: C.blocked };
     if (c.status === "done") return { icon: "circle-check", label: "Done", color: C.done };
-    if (c.status === "working") return { icon: "circle-dashed", label: `Working ${c.working_since ? duration(c.working_since) : ""}`, color: C.working };
+    if (c.status === "working") return { icon: this.motion() === "off" ? "circle-dashed" : "spinner", spin: this.motion() !== "off", label: `Working ${c.working_since ? duration(c.working_since) : ""}`, color: C.working };
     return null;
   }
 
@@ -261,11 +324,122 @@ export default class Threads extends View {
       .child(label);
   }
 
+  // An icon alone: its name, and its shortcut if it has one, show on hover.
+  icon(id, icon, name, action) {
+    const key = action ? shortcut(keys(), action, "my-threads", win()?.platform === "macos") : "";
+    return h_flex()
+      .id(id)
+      .w(28)
+      .h(28)
+      .flex_none()
+      .items_center()
+      .justify_center()
+      .rounded(R(7))
+      .text_color(C.muted)
+      .cursor_pointer()
+      .hover((s) => s.text_color(C.text).bg(C.hover))
+      .tooltip(key ? `${name}  ${key}` : name)
+      .accessibility_label(name)
+      .child(svg(I(icon)).size(15));
+  }
+
+  // Beside the thread you're on, or in the project the list is narrowed to:
+  // a new thread shouldn't start out hidden.
+  terminal(rows, only) {
+    const inside = !only || rows.some((r) => r.w.active && r.c.active);
+    run("tab.new", inside ? {} : { space: only.first.id, folder: only.first.folder });
+  }
+
+  square(t, pj) {
+    return div().w(8).h(8).rounded(R(2)).flex_none().bg(spaceColor(t, pj.first));
+  }
+
+  // The filter's button and its menu: every project, and how many threads
+  // (settled ones aside) each has.
+  filter(t, projects, every, scope) {
+    const count = (key) => every.filter((r) => !r.c.settled && (!key || r.pj.key === key)).length;
+    const choice = (pj) =>
+      h_flex()
+        .id(`mt-scope-${pj?.key ?? "all"}`)
+        .h(32)
+        .px(10)
+        .gap(9)
+        .items_center()
+        .rounded(R(7))
+        .cursor_pointer()
+        .hover((s) => s.bg(t.hover))
+        .on_click((_e, cx) => {
+          setShared("mt.project", pj?.key ?? null);
+          this.picking = false;
+          cx.notify();
+        })
+        .child(pj ? this.square(t, pj) : div().w(8).flex_none())
+        .child(div().min_w(0).truncate().text_color(t.foreground).child(pj?.name ?? "All projects"))
+        .when(Boolean(pj?.machine), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child(pj.machine)))
+        .child(div().flex_1())
+        .child(div().flex_none().text_size(12).text_color(t.dim).child(String(count(pj?.key))))
+        .child(h_flex().w(14).flex_none().when((scope ?? null) === (pj?.key ?? null), (el) => el.child(svg(I("check")).size(14).text_color(t.foreground))));
+    return Popover.new("mt-filter-menu")
+      .anchor("top_right")
+      .open(this.picking)
+      .on_open_change((open, cx) => {
+        this.picking = open;
+        cx.notify();
+      })
+      .trigger(
+        this.icon("mt-filter", "list-filter", "Filter by project")
+          .when(this.picking, (el) => el.bg(t.selected).text_color(C.text))
+          .when(Boolean(scope), (el) => el.text_color(C.accent)),
+      )
+      .content(
+        v_flex()
+          .id("mt-scopes")
+          .w(240)
+          .max_h(360)
+          .overflow_y_scrollbar()
+          .p(6)
+          .text_size(13)
+          .rounded(R(10))
+          .border(1)
+          .border_color(t.border)
+          .bg(t.popover)
+          .shadow_lg()
+          .children([null, ...projects].map(choice)),
+      );
+  }
+
+  // Which project the list is narrowed to; a click shows them all again.
+  narrowed(t, pj) {
+    return h_flex()
+      .id("mt-unscope")
+      .mx(8)
+      .mt(2)
+      .px(10)
+      .h(30)
+      .gap(7)
+      .items_center()
+      .rounded(R(8))
+      .bg(C.row)
+      .text_size(12)
+      .text_color(C.muted)
+      .cursor_pointer()
+      .hover((s) => s.bg(C.hover).text_color(C.text))
+      .tooltip("Show all projects")
+      .on_click((_e, cx) => {
+        setShared("mt.project", null);
+        cx.notify();
+      })
+      .child(this.square(t, pj))
+      .child(div().flex_1().min_w(0).truncate().child(`Only ${pj.name}`))
+      .child(svg(I("x")).size(13).flex_none());
+  }
+
   row(t, r, all) {
     const { w, c } = r;
     const mine = all.filter((p) => p.tab === c.id && p.terminal);
     const lead = mine.find((p) => p.focused) ?? mine.find((p) => p.program?.agent) ?? mine[0];
     const programs = [...new Map(mine.map((p) => [p.program?.key, p.program])).values()].filter((p) => p && !p.shell);
+    const model = modelName(this.models[[lead, ...mine].find((p) => this.models[p?.terminal])?.terminal]);
     const st = this.status(c);
     const pr = this.pr(lead?.cwd, lead?.branch, w.machine);
     const here = w.active && c.active;
@@ -275,12 +449,13 @@ export default class Threads extends View {
     const pj = this.project(w, c, all);
     // Quiet rows recede: what needs you (or what you're on) stays bright.
     const recede = !here && !hovered && c.status !== "blocked" && c.status !== "done";
+    const keeps = layoutOptions().settled !== false; // off, the button closes, and says so
     const right = hovered
       ? c.settled
         ? h_flex()
             .gap(2)
             .child(this.button(`mt-un-${c.id}`, "Unsettle", "", () => run("tab.unsettle", { id: c.id })))
-            .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : "Close", "x", () => this.settle(w, c)))
+            .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : "Close", "x", () => this.end(w, c)))
         : asleep
           ? this.button(`mt-wake-${c.id}`, "Wake", "clock", () => this.snooze(c.id, null))
           : h_flex()
@@ -288,16 +463,19 @@ export default class Threads extends View {
               .child(
                 this.button(`mt-snooze-${c.id}`, "", "clock", () => {
                   this.snoozing = this.snoozing === c.id ? null : c.id;
-                }),
+                }).tooltip("Snooze"),
               )
-              .child(this.button(`mt-pin-${c.id}`, pinned ? "Unpin" : "", "pin", () => this.togglePin(c.id)))
-              .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and settle?" : "Settle", "check", () => this.settle(w, c)).when(this.stopping === c.id, (el) => el.text_color(C.blocked)))
+              .child(this.button(`mt-pin-${c.id}`, pinned ? "Unpin" : "", "pin", () => this.togglePin(c.id)).tooltip(pinned ? "Unpin" : "Pin to top"))
+              .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : keeps ? "Settle" : "Close", keeps ? "check" : "x", () => this.settle(w, c)).when(this.stopping === c.id, (el) => el.text_color(C.blocked)))
       : asleep
         ? div().text_size(12).text_color(C.working).child(until(this.snoozed()[c.id].until))
         : st
-          ? h_flex().gap(4).items_center().text_size(12).text_color(st.color).child(svg(I(st.icon)).size(13)).child(st.label)
+          ? h_flex().gap(4).items_center().text_size(12).text_color(st.color).child(svg(I(st.icon)).size(13).flex_none().when(Boolean(st.spin), (el) => el.spin(1000))).child(st.label)
           : div().text_size(12).text_color(C.dim).child(age(c.settled ? c.settled_at : c.changed_at));
     const short = c.settled || asleep;
+    const fresh = this.fresh[c.id];
+    const arriving = Boolean(fresh?.moved);
+    const ms = (n) => (this.motion() === "all" ? n : 1);
     return v_flex()
       .id(`mt-row-${c.id}`)
       .mx(8)
@@ -308,7 +486,11 @@ export default class Threads extends View {
       .cursor_pointer()
       .when(here, (el) => el.bg(C.rowOn))
       .when(!here, (el) => el.hover((s) => s.bg(C.row)))
-      .when(recede, (el) => el.opacity(0.62))
+      .relative()
+      .left(arriving ? 12 : 0)
+      .opacity(arriving ? 0 : recede ? 0.62 : 1)
+      .transition("left", { duration: arriving ? 1 : ms(260), easing: "ease-out" })
+      .transition("opacity", { duration: arriving ? 1 : ms(200), easing: "ease-out" })
       .on_hover((h, cx) => {
         if (h) this.hover = c.id;
         else if (this.hover === c.id) this.hover = null;
@@ -321,13 +503,23 @@ export default class Threads extends View {
         openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: w.id, settled: c.settled } } }),
       )
       .child(
+        div()
+          .id(`mt-wash-${c.id}`)
+          .absolute()
+          .inset_0()
+          .rounded(R(10))
+          .bg(c.status === "blocked" ? C.blockedBg : C.doneBg)
+          .opacity(fresh?.wash ? 1 : 0)
+          .transition("opacity", { duration: fresh?.wash ? 1 : ms(1600), easing: "ease-out" }),
+      )
+      .child(
         h_flex()
           .h(20)
           .gap(7)
           .items_center()
           .text_size(12)
           .text_color(C.dim)
-          .child(div().w(8).h(8).rounded(R(2)).flex_none().bg(spaceColor(t, pj.first)))
+          .child(this.square(t, pj))
           .child(div().truncate().child(pj.name))
           .when(Boolean(pj.machine), (el) => el.child(div().flex_none().px(5).rounded(R(4)).bg(C.row).text_size(11).child(pj.machine)))
           .child(div().flex_1())
@@ -336,7 +528,7 @@ export default class Threads extends View {
       )
       .when(!short, (el) =>
         el
-          .child(div().truncate().text_size(14).font_medium().text_color(C.text).child(c.name))
+          .child(div().truncate().text_size(14).font_medium().text_color(C.text).child(threadName(c, lead?.program)))
           .when(!compact || here || Boolean(pr), (el) => el.child(
             h_flex()
               .h(18)
@@ -345,12 +537,14 @@ export default class Threads extends View {
               .text_size(12)
               .text_color(C.dim)
               .when(Boolean(lead?.branch), (el) => el.child(svg(I("git-branch")).size(12)).child(div().flex_1().truncate().child(lead.branch)))
-              .when(!lead?.branch, (el) => el.child(div().flex_1()))
+              .when(!lead?.branch && Boolean(lead?.cwd), (el) => el.child(svg(I("folder")).size(12).flex_none()).child(div().flex_1().truncate().child(lead.cwd === home() ? "~" : lead.cwd.split("/").pop() || "/")))
+              .when(!lead?.branch && !lead?.cwd, (el) => el.child(div().flex_1()))
               .when(Boolean(pr), (el) => el.child(this.badge(c, pr)))
+              .when(Boolean(model), (el) => el.child(div().flex_none().child(model)))
               .children(programs.filter((p) => p.icon).slice(0, 3).map((p) => glyph(p, 14, C.muted))),
           )),
       )
-      .when(short, (el) => el.child(div().truncate().text_size(13).text_color(C.muted).child(c.name)))
+      .when(short, (el) => el.child(div().truncate().text_size(13).text_color(C.muted).child(threadName(c, lead?.program))))
       .when(this.snoozing === c.id, (el) =>
         el.child(
           h_flex()
@@ -368,9 +562,16 @@ export default class Threads extends View {
       );
   }
 
-  section(id, label, open, onClick) {
+  // A shelf: its head, which folds it, and its rows.
+  shelf(name, label, rows, draw) {
+    if (!rows.length) return [];
+    const open = this.open[name];
+    return [this.section(name, `${label} (${rows.length})`, open), ...(open ? rows.map(draw) : [])];
+  }
+
+  section(name, label, open) {
     return h_flex()
-      .id(id)
+      .id(`mt-${name}`)
       .mx(18)
       .mt(10)
       .mb(4)
@@ -380,7 +581,11 @@ export default class Threads extends View {
       .text_color(C.dim)
       .cursor_pointer()
       .hover((s) => s.text_color(C.muted))
-      .on_click(onClick)
+      .on_click((_e, cx) => {
+        this.open[name] = !open;
+        localStorage.setItem(`open.${name}`, String(!open));
+        cx.notify();
+      })
       .child(label)
       .child(div().flex_1().h(1).bg(C.line))
       .child(svg(I(open ? "chevron-down" : "chevron-right")).size(13));
@@ -391,17 +596,26 @@ export default class Threads extends View {
     const t = paint();
     const all = panes();
     const ps = spaces();
-    const scope = shared("mt.project");
     const every = ps.flatMap((w) => w.tabs.map((c) => ({ w, c, pj: this.project(w, c, all) })));
     const projects = [...new Map(every.map((r) => [r.pj.key, r.pj])).values()];
+    // A project with no threads left doesn't leave the list empty.
+    const only = projects.find((p) => p.key === shared("mt.project"));
+    const scope = only?.key;
     const rows = every.filter((r) => !scope || r.pj.key === scope);
     const pins = this.pins();
     const awake = (r) => !r.c.settled && !this.asleep(r.c);
     const pinned = pins.map((id) => rows.find((r) => r.c.id === id && awake(r))).filter(Boolean);
-    const active = rows.filter((r) => awake(r) && !pins.includes(r.c.id)).sort((a, b) => num(b.c.id) - num(a.c.id));
+    const busy = (r) => layoutOptions().working !== false && r.c.status === "working";
+    const rest = rows.filter((r) => awake(r) && !pins.includes(r.c.id));
+    const active = rest.filter((r) => !busy(r)).sort((a, b) => num(b.c.id) - num(a.c.id));
+    const working = rest.filter(busy).sort((a, b) => (b.c.working_since ?? 0) - (a.c.working_since ?? 0));
     const snoozed = rows.filter((r) => this.asleep(r.c)).sort((a, b) => this.snoozed()[a.c.id].until - this.snoozed()[b.c.id].until);
     const settled = rows.filter((r) => r.c.settled).sort((a, b) => (b.c.settled_at ?? 0) - (a.c.settled_at ?? 0));
 
+    const place = (r) => (r.c.settled ? "settled" : this.asleep(r.c) ? "snoozed" : pins.includes(r.c.id) ? "pinned" : busy(r) ? "working" : "active");
+    this.notice(every.map((r) => ({ id: r.c.id, status: r.c.status, place: place(r) })), cx);
+
+    const draw = (r) => this.row(t, r, all);
     const tool = (id, icon, label, onClick) =>
       h_flex()
         .id(id)
@@ -427,37 +641,12 @@ export default class Threads extends View {
       .child(
         h_flex()
           .child(div().flex_1().child(tool("mt-search", "search", "Search", () => run("mod.open", { name: "mt-search" }))))
-          .child(
-            this.button("mt-filter", "", "list-filter", () => {
-              this.picking = !this.picking;
-            }).when(Boolean(scope), (el) => el.text_color(C.accent)),
-          )
-          .child(this.button("mt-add", "", "folder-plus", () => run("space.new")))
-          .child(this.button("mt-new", "", "square-pen", () => run("mod.open", { name: "mt-new" })).mr(12)),
+          .when(projects.length > 1, (el) => el.child(this.filter(t, projects, every, scope)))
+          .child(this.icon("mt-term", "terminal", "New terminal", "tab.new").on_click(() => this.terminal(rows, only)))
+          .child(this.icon("mt-new", "square-pen", "New thread", "mod.open:mt-new").on_click(() => run("mod.open", { name: "mt-new" })))
+          .pr(10),
       )
-      .when(this.picking, (el) =>
-        el.children(
-          [{ key: null, name: "All projects" }, ...projects].map((w) =>
-            h_flex()
-              .id(`mt-scope-${w.key ?? "all"}`)
-              .mx(8)
-              .pl(36)
-              .h(28)
-              .items_center()
-              .rounded(R(8))
-              .text_size(13)
-              .text_color((scope ?? null) === w.key ? C.text : C.muted)
-              .cursor_pointer()
-              .hover((s) => s.bg(C.row))
-              .on_click((_e, cx) => {
-                setShared("mt.project", w.key);
-                this.picking = false;
-                cx.notify();
-              })
-              .child(w.name),
-          ),
-        ),
-      )
+      .when(Boolean(only), (el) => el.child(this.narrowed(t, only)))
       .child(
         v_flex()
           .flex_1()
@@ -465,27 +654,12 @@ export default class Threads extends View {
           .overflow_y_scrollbar()
           .pt(8)
           .gap(2)
-          .children(pinned.map((r) => this.row(t, r, all)))
+          .children(pinned.map(draw))
           .when(pinned.length > 0, (el) => el.child(div().mx(18).my(6).h(1).bg(C.line)))
-          .children(active.map((r) => this.row(t, r, all)))
-          .when(snoozed.length > 0, (el) =>
-            el.child(
-              this.section("mt-snoozed", `Snoozed (${snoozed.length})`, this.showSnoozed, (_e, cx) => {
-                this.showSnoozed = !this.showSnoozed;
-                cx.notify();
-              }),
-            ),
-          )
-          .when(this.showSnoozed, (el) => el.children(snoozed.map((r) => this.row(t, r, all))))
-          .when(settled.length > 0, (el) =>
-            el.child(
-              this.section("mt-settled", `Settled (${settled.length})`, this.showSettled, (_e, cx) => {
-                this.showSettled = !this.showSettled;
-                cx.notify();
-              }),
-            ),
-          )
-          .when(this.showSettled, (el) => el.children(settled.map((r) => this.row(t, r, all))))
+          .children(active.map(draw))
+          .children(this.shelf("working", "Working", working, draw))
+          .children(this.shelf("snoozed", "Snoozed", snoozed, draw))
+          .children(this.shelf("settled", "Settled", settled, draw))
           .child(div().h(12)),
       )
       .child(
@@ -496,9 +670,10 @@ export default class Threads extends View {
           .items_center()
           .border_t(1)
           .border_color(C.line)
-          .child(this.button("mt-settings", "", "settings", () => run("app.settings", { section: "look" })))
-          .child(this.button("mt-palette", "", "palette", () => run("mod.open", { name: "mt-colors" })))
-          .child(this.button("mt-keys", "", "keyboard", () => run("app.help"))),
+          .child(this.icon("mt-settings", "settings", "Herdr settings", "app.settings").on_click(() => run("app.settings", { section: "look" })))
+          .child(this.icon("mt-options", "sliders", "Threads settings").on_click(() => run("mod.open", { name: "mt-settings" })))
+          .child(this.icon("mt-palette", "palette", "Colors").on_click(() => run("mod.open", { name: "mt-colors" })))
+          .child(this.icon("mt-keys", "keyboard", "Keyboard shortcuts", "app.help").on_click(() => run("app.help"))),
       );
   }
 }

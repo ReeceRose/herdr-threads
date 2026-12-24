@@ -41,6 +41,8 @@ export function paint() {
     working: t.working,
     blocked: t.blocked,
     done: t.done,
+    blockedBg: alpha(t.blocked, "38"),
+    doneBg: alpha(t.done, "38"),
     add: t.ansi2,
     del: t.ansi1,
     mod: t.ansi3,
@@ -49,6 +51,14 @@ export function paint() {
     delBg: alpha(t.ansi1, "24"),
   };
   return t;
+}
+
+/** What a thread is called. Herdr calls one nobody named by its number: say
+ *  what runs in it instead, or that it's a plain terminal. */
+export function threadName(c, program) {
+  if (!c) return "";
+  if (c.named || !/^\d+$/.test(c.name)) return c.name;
+  return program && !program.shell ? program.name : `Terminal ${c.name}`;
 }
 
 // Space colors, kept by space id in shared "space.colors": a theme

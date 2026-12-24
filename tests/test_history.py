@@ -108,6 +108,17 @@ class History(unittest.TestCase):
         self.addCleanup(setattr, h, "PROC", before)
         self.assertEqual(h.live(), {f"codex:{SID}": "t9"})
 
+    def test_models(self):
+        said = lambda model, **more: {"type": "assistant", "message": {"model": model, "content": "x" * 50}, **more}
+        path = self.write("claude/projects/p/a.jsonl", [said("old"), said("new"), said("helper", isSidechain=True), said("<synthetic>"), '{"half a li'])
+        self.assertEqual(h.model_of("claude", path), "new")
+        for block in (1, 7, 100):  # lines longer than a block
+            self.assertEqual(list(h.backwards(path, block)), list(h.records(path))[::-1])
+        self.assertIsNone(h.model_of("claude", self.claude("b", ("user", "hi"))))
+        turn = lambda model: {"type": "turn_context", "payload": {"model": model}}
+        self.assertEqual(h.model_of("codex", self.codex(turn("gpt-a"), turn("gpt-b"))), "gpt-b")
+        self.assertIsNone(h.model_of("codex", self.codex(turn("gpt-a"), source={"subagent": "review"})))
+
 
 if __name__ == "__main__":
     unittest.main()

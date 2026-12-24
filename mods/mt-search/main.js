@@ -8,7 +8,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { spaces, panes, run, exec, props, closeOverlay, appHome, checking } from "herdr";
-import { R, paint } from "./ui.js";
+import { R, paint, threadName } from "./ui.js";
 
 // Agents with a searchable history: its key in history.py, its name, its
 // program keys in panes(), and the command that resumes a conversation.
@@ -215,10 +215,10 @@ export default class Search extends View {
     const on = i === this.at;
     const { s } = r;
     const program = open ? r.lead?.program : programs.get(s.agent);
-    const title = open ? (r.c.named ? r.c.name : s?.title || r.lead?.title || r.c.name) : s.title;
+    const title = open ? (r.c.named ? r.c.name : s?.title || r.lead?.title || threadName(r.c, r.lead?.program)) : s.title;
     const where = open ? [base(r.lead?.cwd) || r.w.name, r.w.machine, r.lead?.branch] : [base(s.cwd), s.branch];
     const status = open && { blocked: ["Needs you", t.blocked], working: ["Working", t.working], done: ["Done", t.done] }[r.c.status];
-    const right = status || [open ? (r.w.active && r.c.active ? "Here" : "Open") : r.terminal ? "Running" : s.there ? age(s.updated) : "Folder gone", t.dim];
+    const right = status || [open ? (r.w.active && r.c.active ? "Here" : r.c.settled ? "Settled" : "Open") : r.terminal ? "Running" : s.there ? age(s.updated) : "Folder gone", t.dim];
     return h_flex()
       .id(`ms-${r.key}`)
       .flex_none()

@@ -5,8 +5,10 @@
 // (its own default, for each new thread, unless picked) and where it works
 // (the current checkout, or a new worktree from a branch you pick). The
 // thread and the worktree's branch are named after the first line. Works from
-// any layout. Shift+Enter: a new line. Drop files in to add their paths. Esc
-// closes and keeps the draft. Projects are the open spaces' repos, then the
+// any layout. Opens on the project it had last time. Shift+Enter: a new line.
+// Paste or drop images to attach them: copies are kept for three days in
+// data/mt-new/images (a draft's for as long as it is there), and the agent is told where. Click one to see it large. Other
+// files add their paths. Esc closes and keeps the draft. Projects are the open spaces' repos, then the
 // folders of past conversations (mt-search's history.py, if it is installed).
 // Typing in the picker also finds folders beside those, or any path.
 
@@ -17,10 +19,12 @@ import { readdir } from "fs/promises";
 import { R, paint } from "./ui.js";
 import { levels, command } from "./effort.js";
 import { dirsFor, match, exact } from "./paths.js";
+import { isImage, copyName, withImages, canRead, oldCopies } from "./images.js";
 
-const KEPT = "mt.new"; // shared: { agent, worktree, draft, effort }
+const KEPT = "mt.new"; // shared: { agent, worktree, draft, images, effort, project }
 const MAX_NAME = 48;
 const TERMINAL = { key: "shell", name: "Terminal", icon: "icons/shell.svg", tint: true, run: null };
+const IMAGES = "data/mt-new/images"; // in the app's folder, where image() can show them
 const I = (name) => `mods/mt-new/${name}.svg`;
 const known = {}; // machine -> its installed agents, kept while the app runs: asking takes a moment
 const base = (path) => (path ?? "").split(/[\\/]/).filter(Boolean).pop() ?? "";
@@ -54,6 +58,14 @@ async function repoOf(folder, on) {
   }
 }
 
+async function must(command, args, options) {
+  const r = await exec(command, args, options);
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `${command} failed`);
+  return r.stdout.trim();
+}
+
+const homeOf = async (on) => (on ? must("sh", ["-c", 'printf %s "$HOME"'], { on }) : home());
+
 export default class NewThread extends View {
   init(_props, cx) {
     const kept = shared(KEPT) ?? {};
@@ -61,8 +73,11 @@ export default class NewThread extends View {
     this.worktree = kept.worktree === true;
     this.effort = kept.effort ?? null; // null: the agent's default
     this.text = this.before = kept.draft ?? "";
+    this.images = kept.images ?? []; // { name, from }: a copy in IMAGES, and the dropped file it is of
+    this.big = null; // the name of the image shown large
     this.projects = spaces().filter((s) => s.active).map((s) => this.entry({ ...s, folder: focused()?.cwd || s.folder }, null));
-    this.project = this.projects[0] ?? null;
+    this.last = kept.project ? this.lastOf(kept.project) : null; // the project this had last time
+    this.project = this.last ?? this.projects[0] ?? null;
     this.branches = []; // the project's, newest first
     this.current = null; // the branch checked out there
     this.from = null; // the new worktree's base
@@ -84,6 +99,7 @@ export default class NewThread extends View {
     this.area.on("submit", (e, cx) => {
       if (!e?.shift) this.start(cx, this.entered());
     });
+    this.area.on("paste_other", (_e, cx) => this.attach(cx, () => this.copied()));
     this.filter = InputState.new({ placeholder: "Search…" });
     this.filter.on("change", (_e, cx) => {
       this.at = 0;
@@ -111,6 +127,7 @@ export default class NewThread extends View {
       }
     });
     cx.spawn(async (cx) => this.findProjects(cx));
+    cx.spawn(async (cx) => this.tidy(cx));
     this.picked(cx);
   }
 
@@ -124,8 +141,79 @@ export default class NewThread extends View {
 
   // What to remember; written only when it changed, since it redraws every mod.
   keep(draft = this.done ? "" : this.area.value()) {
-    const next = { agent: this.agentKey, worktree: this.worktree, draft, effort: this.done ? null : this.effort };
+    const p = this.project;
+    const project = p && { name: p.name, folder: p.folder, main: p.main, machine: p.machine };
+    const next = { agent: this.agentKey, worktree: this.worktree, draft, images: this.done ? [] : this.images, effort: this.done ? null : this.effort, project };
     if (JSON.stringify(next) !== JSON.stringify(shared(KEPT))) setShared(KEPT, next);
+  }
+
+  // Old copies go, but not the kept draft's: those count as new again.
+  async tidy(cx) {
+    const dir = `${appHome()}/${IMAGES}`;
+    try {
+      await must("mkdir", ["-p", dir]);
+      if (this.images.length) await must("touch", ["-c", ...this.images.map((i) => `${dir}/${i.name}`)]);
+      await must("find", oldCopies(dir));
+      const have = new Set(await readdir(dir));
+      this.images = this.images.filter((i) => have.has(i.name));
+      cx.notify();
+    } catch {} // attaching one says what's wrong
+  }
+
+  // Adds the files `find` gives: images as attachments, others as paths.
+  // One at a time, and Start waits for them.
+  attach(cx, find) {
+    const before = this.attaching;
+    this.error = "";
+    const work = async (cx) => {
+      await before;
+      try {
+        await must("mkdir", ["-p", `${appHome()}/${IMAGES}`]);
+        const paths = [];
+        for (const f of await find()) {
+          if (f.name) this.images = [...this.images, f];
+          else if (isImage(f.path)) {
+            const name = copyName(f.path, this.stamp());
+            await must("cp", [f.path, `${appHome()}/${IMAGES}/${name}`]);
+            await must("touch", [`${appHome()}/${IMAGES}/${name}`]);
+            this.images = [...this.images, { name, from: f.path }];
+          } else paths.push(/\s/.test(f.path) ? `"${f.path}"` : f.path);
+        }
+        if (paths.length) this.area.replace(`${paths.join(" ")} `);
+      } catch (error) {
+        this.error = String(error?.message ?? error);
+      }
+      cx.notify();
+    };
+    // A task can't be awaited; this can.
+    this.attaching = new Promise((done) => cx.spawn(async (cx) => work(cx).finally(done)));
+  }
+
+  stamp() {
+    this.count = (this.count ?? 0) + 1;
+    return `${Date.now().toString(36)}-${this.count}`;
+  }
+
+  // The clipboard's files, or its image, saved.
+  async copied() {
+    const platform = win()?.platform ?? "macos";
+    if (platform === "windows") throw new Error("Pasting images doesn't work on Windows yet; drop the file in");
+    const name = copyName("pasted.png", this.stamp());
+    const here = `${appHome()}/mods/mt-new`;
+    const out = `${appHome()}/${IMAGES}/${name}`;
+    const got = JSON.parse(platform === "macos" ? await must("osascript", ["-l", "JavaScript", `${here}/clip.jxa`, out]) : await must("python3", ["-I", `${here}/clip.py`, out]));
+    return got.image ? [{ name }] : (got.files ?? []).map((path) => ({ path }));
+  }
+
+  // Where the agent finds the images: on another machine, copied there, and
+  // the old copies there go.
+  async placed(on) {
+    const from = `${appHome()}/${IMAGES}`;
+    if (!on) return { dir: from, images: this.images.map((i) => ({ path: `${from}/${i.name}`, from: i.from })) };
+    const dir = `${await homeOf(on)}/.cache/herdr-threads/images`;
+    for (const { name } of this.images) await must("sh", ["-c", 'hc file write --on "$1" "$2" < "$3"', "sh", on, `${dir}/${name}`, `${from}/${name}`], { timeout: 120e3 });
+    await exec("find", oldCopies(dir), { on }).catch(() => {}); // the thread starts all the same
+    return { dir, images: this.images.map((i) => ({ path: `${dir}/${i.name}` })) };
   }
 
   leave() {
@@ -145,8 +233,23 @@ export default class NewThread extends View {
     };
   }
 
+  // A remembered project, in its space if that is still open.
+  lastOf({ name, folder, main, machine }) {
+    const space = spaces().find((s) => s.folder === folder && (s.machine ?? null) === machine);
+    return this.entry({ id: space?.id, name, folder, machine }, main ? { top: folder, main } : null);
+  }
+
+  async exists(p) {
+    try {
+      return (await exec("test", ["-d", p.folder], { on: p.machine, timeout: 10e3 })).code === 0;
+    } catch {
+      return false; // its machine is away
+    }
+  }
+
   // One entry a repo: the shown space's checkout, else its main one's.
   async findProjects(cx) {
+    const first = this.project;
     const list = [...spaces()].sort((a, b) => b.active - a.active);
     // The shown space: first where its terminal is now, which may be elsewhere.
     const at = focused()?.cwd;
@@ -158,11 +261,13 @@ export default class NewThread extends View {
       const have = found.get(p.key);
       if (!have || (!have.shown && p.folder === p.main && have.folder !== have.main)) found.set(p.key, { ...p, shown: s.active });
     });
-    const first = this.project;
+    // Last time's project may have no open space, or be gone from the disk.
+    const last = this.last;
+    if (last && !found.has(last.key) && (await this.exists(last))) found.set(last.key, last);
     this.projects = [...found.values()];
     // The same project, now with its repo, unless another was picked meanwhile.
     if (this.project === first) {
-      this.project = this.projects[0] ?? null;
+      this.project = found.get(last?.key) ?? this.projects[0] ?? null;
       this.picked(cx);
     }
     cx.notify();
@@ -344,7 +449,15 @@ export default class NewThread extends View {
         if (!this.agent()) await this.findAgents(p.machine);
         const agent = this.agent();
         // An empty message starts the agent and leaves it waiting for you.
-        const what = { argv: command(agent, this.effort) ?? undefined, task: (agent.run && text.trim()) || undefined };
+        await this.attaching;
+        let argv = command(agent, this.effort) ?? undefined;
+        let task = (agent.run && text.trim()) || undefined;
+        if (agent.run && this.images.length) {
+          const { dir, images } = await this.placed(p.machine);
+          argv = canRead(argv, dir);
+          task = withImages(text.trim(), images);
+        }
+        const what = { argv, task };
         if (this.worktree && this.canBranch()) {
           const folder = await this.addWorktree(p, name ?? "");
           run("space.new", { folder, machine: p.machine ?? "", tab: name, ...what });
@@ -368,8 +481,7 @@ export default class NewThread extends View {
     const settings = JSON.parse((await readTextFile(`${appHome()}/settings.json`)) ?? "{}");
     let dir = settings.worktrees?.directory ?? "~/.herdr/worktrees";
     if (dir === "~" || dir.startsWith("~/")) {
-      const there = p.machine ? (await exec("sh", ["-c", 'printf %s "$HOME"'], { on: p.machine })).stdout.trim() : home();
-      dir = there + dir.slice(1);
+      dir = (await homeOf(p.machine)) + dir.slice(1);
     }
     // A free name: every branch counts, whatever its case.
     const taken = new Set((await git(p.folder, p.machine, "for-each-ref", "--format=%(refname:short)", "refs/heads")).toLowerCase().split("\n"));
@@ -383,7 +495,8 @@ export default class NewThread extends View {
 
   key(e, cx) {
     if (e.key === "escape") {
-      if (this.open) this.show(null);
+      if (this.big) this.big = null;
+      else if (this.open) this.show(null);
       else return this.leave();
     } else if (this.open && (e.key === "down" || e.key === "up")) {
       const n = this.options().length;
@@ -418,6 +531,75 @@ export default class NewThread extends View {
       .child(this.icon(t, icon, tint, 14))
       .child(div().min_w(0).truncate().child(label))
       .when(menu, (el) => el.child(svg(I("chevron-down")).size(12).flex_none().text_color(t.dim)));
+  }
+
+  thumb(t, shot, i) {
+    return div()
+      .id(`mn-img-${shot.name}`)
+      .relative()
+      .flex_none()
+      .w(56)
+      .h(56)
+      .rounded(R(8))
+      .overflow_hidden()
+      .border(1)
+      .border_color(this.big === shot.name ? t.accent : t.border)
+      .bg(t.hover)
+      .cursor_pointer()
+      .on_click((_e, cx) => {
+        this.big = this.big === shot.name ? null : shot.name;
+        this.area.focus();
+        cx.notify();
+      })
+      .child(image(`${IMAGES}/${shot.name}`).size_full())
+      .child(
+        h_flex()
+          .id(`mn-unimg-${shot.name}`)
+          .absolute()
+          .top(3)
+          .right(3)
+          .w(18)
+          .h(18)
+          .items_center()
+          .justify_center()
+          .rounded(R(9))
+          .bg(t.popover)
+          .cursor_pointer()
+          .hover((s) => s.bg(t.selected))
+          .on_click((_e, cx) => {
+            cx.stop_propagation();
+            if (this.busy) return; // it is being sent
+            this.images = this.images.filter((_, n) => n !== i);
+            exec("rm", ["-f", `${appHome()}/${IMAGES}/${shot.name}`]).catch(() => {}); // else it goes when old
+            if (this.big === shot.name) this.big = null;
+            this.area.focus();
+            cx.notify();
+          })
+          .child(svg(I("x")).size(11).text_color(t.foreground)),
+      );
+  }
+
+  // The clicked image, large; click it or press Esc to close it.
+  preview(t, name) {
+    return div()
+      .id("mn-big")
+      .mx(18)
+      .mb(10)
+      .h(420)
+      .flex_none()
+      .rounded(R(10))
+      .overflow_hidden()
+      .border(1)
+      .border_color(t.border)
+      .bg(t.hover)
+      .cursor_pointer()
+      .on_click((_e, cx) => {
+        this.big = null;
+        this.area.focus();
+        cx.notify();
+      })
+      // A size of its own, or a tall image is cropped to the width.
+      .child(h_flex().size_full().justify_center().child(image(`${IMAGES}/${name}`).w(640).h(418).flex_none()));
   }
 
   picker(t) {
@@ -474,7 +656,7 @@ export default class NewThread extends View {
     const ask = !agent ? "What should we do?" : agent.run ? `What should ${agent.name} do${p ? ` in ${p.name}` : ""}?` : "Name this terminal (optional)";
     const menu = (what) => ({ menu: true, on: this.open === what, click: () => this.show(this.open === what ? null : what) });
     const name = nameOf(this.text);
-    const note = this.busy ? (tree ? "Creating worktree…" : "Starting…") : tree ? `New branch ${name ? branchOf(name) : "named after the first line"}` : "Shift+Enter for a new line";
+    const note = this.busy ? (tree ? "Creating worktree…" : "Starting…") : tree ? `New branch ${name ? branchOf(name) : "named after the first line"}` : this.big ? "Esc closes the preview" : "Shift+Enter for a new line";
     return v_flex()
       .id("mt-new")
       .track_focus(this.handle)
@@ -489,8 +671,8 @@ export default class NewThread extends View {
       .text_color(t.foreground)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_drop((e, cx) => {
-        const paths = (e.paths ?? []).map((x) => (/\s/.test(x) ? `"${x}"` : x)).join(" ");
-        if (paths) this.area.replace(`${paths} `);
+        const files = (e.paths ?? []).map((path) => ({ path }));
+        if (files.length) this.attach(cx, () => files);
         this.area.focus();
         cx.notify();
       })
@@ -504,6 +686,9 @@ export default class NewThread extends View {
           .when(!this.text, (el) => el.child(div().absolute().left(18).top(16).text_color(t.dim).child(ask)))
           .child(Textarea.new(this.area).w_full().text_size(15).text_color(t.foreground)),
       )
+      .when(this.images.length > 0, (el) => el.child(h_flex().flex_wrap().px(18).pb(10).gap(8).children(this.images.map((x, i) => this.thumb(t, x, i)))))
+      .when(this.images.some((x) => x.name === this.big), (el) => el.child(this.preview(t, this.big)))
+      .when(this.images.length > 0 && Boolean(agent) && !agent.run, (el) => el.child(div().px(18).pb(8).text_size(12).text_color(t.dim).child("A terminal won't get the images; pick an agent.")))
       .when(Boolean(this.error), (el) => el.child(div().px(18).pb(8).text_size(12).text_color(t.blocked).child(this.error)))
       .child(
         h_flex()
@@ -511,16 +696,24 @@ export default class NewThread extends View {
           .px(10)
           .pb(10)
           .gap(2)
-          .items_center()
-          .child(this.pill(t, "mn-project", I("folder"), true, p?.name ?? "Choose a project", menu("project")))
-          .child(this.pill(t, "mn-agent", agent?.icon, agent?.tint, agent?.name ?? "Finding agents…", menu("agent")))
-          .when(efforts.length > 0, (el) => el.child(this.pill(t, "mn-effort", I("gauge"), true, `Effort · ${efforts.find((l) => l.level === this.level()).label}`, menu("effort"))))
-          .when(this.canBranch(), (el) =>
-            el
-              .child(this.pill(t, "mn-tree", I(tree ? "layers" : "git-branch"), true, tree ? "New worktree" : `Current · ${this.current ?? "detached"}`, { click: () => this.toggle() }))
-              .when(tree, (el) => el.child(this.pill(t, "mn-from", I("git-branch"), true, `from ${this.from}`, menu("branch")))),
+          .items_end()
+          .child(
+            // Long names wrap to a second line, so Start always stays in view.
+            h_flex()
+              .flex_1()
+              .min_w(0)
+              .flex_wrap()
+              .gap(2)
+              .items_center()
+              .child(this.pill(t, "mn-project", I("folder"), true, p?.name ?? "Choose a project", menu("project")))
+              .child(this.pill(t, "mn-agent", agent?.icon, agent?.tint, agent?.name ?? "Finding agents…", menu("agent")))
+              .when(efforts.length > 0, (el) => el.child(this.pill(t, "mn-effort", I("gauge"), true, `Effort · ${efforts.find((l) => l.level === this.level()).label}`, menu("effort"))))
+              .when(this.canBranch(), (el) =>
+                el
+                  .child(this.pill(t, "mn-tree", I(tree ? "layers" : "git-branch"), true, tree ? "New worktree" : `Current · ${this.current ?? "detached"}`, { click: () => this.toggle() }))
+                  .when(tree, (el) => el.child(this.pill(t, "mn-from", I("git-branch"), true, `from ${this.from}`, menu("branch")))),
+              ),
           )
-          .child(div().flex_1())
           .child(
             div()
               .id("mn-start")

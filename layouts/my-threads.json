@@ -45,11 +45,43 @@
         }
       }
     },
+    "settled": {
+      "kind": "switch",
+      "label": "Keep settled threads",
+      "description": "Settle puts a thread on the Settled shelf, still running. Off, threads have Close instead, which ends their terminals.",
+      "default": true
+    },
+    "working": {
+      "kind": "switch",
+      "label": "Working shelf",
+      "description": "Threads whose agent is busy wait on a shelf of their own, below the ones that are your turn.",
+      "default": true
+    },
     "compact": {
       "kind": "switch",
       "label": "Compact threads",
       "description": "Only the thread you're on, or one with a pull request, shows its branch.",
       "default": false
+    },
+    "motion": {
+      "kind": "choice",
+      "label": "Animations",
+      "description": "All: threads also slide between shelves and light up when done or needing you.",
+      "default": "all",
+      "choices": [
+        {
+          "value": "all",
+          "label": "All"
+        },
+        {
+          "value": "spinner",
+          "label": "Spinner only"
+        },
+        {
+          "value": "off",
+          "label": "Off"
+        }
+      ]
     },
     "band": {
       "kind": "switch",

@@ -1,1 +1,1 @@
-{ "place": "none", "title": "New thread", "overlay": { "kind": "dialog", "frame": "none", "width": 680 }, "palette": [{ "title": "New thread", "command": "mod.open", "args": { "name": "mt-new" }, "words": "agent task worktree start" }] }
+{ "place": "none", "title": "New thread", "overlay": { "kind": "dialog", "frame": "none", "width": 760 }, "palette": [{ "title": "New thread", "command": "mod.open", "args": { "name": "mt-new" }, "words": "agent task worktree start" }] }

@@ -1,0 +1,17 @@
+// What was copied, on macOS: files as they are, or an image, saved as a PNG at
+// the path given. Prints {"files": [...]} or {"image": path} or {}.
+ObjC.import("AppKit");
+function run([out]) {
+  const pb = $.NSPasteboard.generalPasteboard;
+  const urls = pb.readObjectsForClassesOptions($([$.NSURL]), $({ NSPasteboardURLReadingFileURLsOnlyKey: true }));
+  const files = urls.isNil() ? [] : ObjC.unwrap(urls).map((u) => ObjC.unwrap(u.path));
+  if (files.length) return JSON.stringify({ files });
+  let png = pb.dataForType("public.png");
+  if (png.isNil()) {
+    const tiff = pb.dataForType("public.tiff");
+    if (tiff.isNil()) return "{}";
+    png = $.NSBitmapImageRep.imageRepWithData(tiff).representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+  }
+  if (!png.writeToFileAtomically(out, true)) throw new Error("couldn't save the image");
+  return JSON.stringify({ image: out });
+}

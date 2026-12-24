@@ -262,7 +262,7 @@ def terminal_of(pid):
     return m and m.group(1)
 
 
-def codex_files():
+def open_files():
     """(pid, path) of the files Codex has open: its transcripts, among others."""
     if os.path.isdir(PROC):
         for fd in glob.glob(f"{PROC}/[0-9]*/fd/*"):  # other people's can't be listed
@@ -279,9 +279,9 @@ def codex_files():
             yield pid, line[1:]
 
 
-def live():
-    """{"claude:<session id>": "<terminal>"} for the sessions open right now."""
-    out = {}
+def open_sessions():
+    """(agent, session id, terminal, transcript) of the sessions open right now, oldest first per agent."""
+    found = []
     for path in glob.glob(os.path.join(CLAUDE, "sessions", "*.json")):
         try:
             with open(path, encoding="utf-8") as f:
@@ -290,13 +290,79 @@ def live():
         except (OSError, ValueError, KeyError, TypeError):
             continue
         if t:
-            out[f"claude:{s.get('sessionId')}"] = t
+            sid = s.get("sessionId")
+            files = glob.glob(os.path.join(CLAUDE, "projects", "*", f"{sid}.jsonl"))
+            found.append((s.get("startedAt") or 0, ("claude", sid, t, files[0] if files else None)))
+    out = [s for _, s in sorted(found, key=lambda f: f[0])]
     # Codex holds its transcript open.
-    for pid, path in codex_files():
+    for pid, path in sorted(open_files(), key=lambda f: f[1]):  # named by when they started
         m = re.search(r"/rollout-.*?([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.jsonl$", path)
         t = m and terminal_of(pid)
         if t:
-            out[f"codex:{m.group(1)}"] = t
+            out.append(("codex", m.group(1), t, path))
+    return out
+
+
+def live():
+    """{"claude:<session id>": "<terminal>"} for the sessions open right now."""
+    return {f"{agent}:{sid}": t for agent, sid, t, _ in open_sessions()}
+
+
+def backwards(path, block=1 << 16):
+    """A transcript's records, last first, reading only as far back as asked."""
+    with open(path, "rb") as f:
+        at = f.seek(0, os.SEEK_END)
+        parts = []  # the pieces of a line whose start is not read yet, last first
+        while at:
+            size = min(block, at)
+            at -= size
+            f.seek(at)
+            lines = f.read(size).split(b"\n")
+            if len(lines) > 1:
+                lines[-1] += b"".join(reversed(parts))
+                parts = []
+            parts.append(lines[0])
+            for line in reversed(lines[1:]):
+                yield from record(line)
+        yield from record(b"".join(reversed(parts)))
+
+
+def record(line):
+    try:
+        r = json.loads(line)
+    except ValueError:
+        return  # empty, or still being written
+    if isinstance(r, dict):
+        yield r
+
+
+def model_of(agent, path):
+    """The model of a transcript's last turn."""
+    if agent == "codex" and isinstance(((next(records(path), None) or {}).get("payload") or {}).get("source"), dict):
+        return None  # started by another agent
+    for r in backwards(path):
+        if agent == "claude" and r.get("type") == "assistant" and not r.get("isSidechain"):
+            model = (r.get("message") or {}).get("model")
+        elif agent == "codex" and r.get("type") == "turn_context":
+            model = (r.get("payload") or {}).get("model")
+        else:
+            continue
+        if model and model != "<synthetic>":  # Claude Code's own messages, such as errors
+            return model
+    return None
+
+
+def models():
+    """{"<terminal>": "<model>"} for the sessions open right now."""
+    out = {}
+    for agent, _, terminal, path in open_sessions():
+        if path and terminal not in out:  # the first: later ones are its helpers
+            try:
+                model = model_of(agent, path)
+            except OSError:
+                continue
+            if model:
+                out[terminal] = model
     return out
 
 
@@ -308,8 +374,11 @@ def main():
     a.add_argument("--sync", action="store_true", help="read changed transcripts first")
     a.add_argument("--live", action="store_true", help="also say which sessions are open")
     a.add_argument("--projects", action="store_true", help="only list the folders worked in")
+    a.add_argument("--models", action="store_true", help="only say which model each open session uses")
     a.add_argument("--db", default=os.path.join(CACHE, "history.db"))
     a = a.parse_args()
+    if a.models:
+        return json.dump({"models": models()}, sys.stdout)
     db = connect(a.db)
     if a.projects:
         sync(db)
