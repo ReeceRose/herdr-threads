@@ -57,11 +57,23 @@
       "description": "Threads whose agent is busy wait on a shelf of their own, below the ones that are your turn.",
       "default": true
     },
+    "pinned": {
+      "kind": "switch",
+      "label": "Pinned threads",
+      "description": "Threads get a pin button, and pinned ones stay on top of the list.",
+      "default": false
+    },
     "compact": {
       "kind": "switch",
       "label": "Compact threads",
-      "description": "Only the thread you're on, or one with a pull request, shows its branch.",
+      "description": "One line per thread, without its project's name, branch and model.",
       "default": false
+    },
+    "ask_worktree": {
+      "kind": "switch",
+      "label": "Ask about leftover worktrees",
+      "description": "Closing a worktree's last thread asks whether to keep or delete it. Off: it is kept, with a notification.",
+      "default": true
     },
     "motion": {
       "kind": "choice",
@@ -86,7 +98,7 @@
     "band": {
       "kind": "switch",
       "label": "Header band",
-      "description": "The colored band above the sidebar.",
+      "description": "The coloured band above the sidebar.",
       "default": true,
       "set": {
         "off": {
@@ -95,6 +107,30 @@
           }
         }
       }
+    },
+    "search_preview": {
+      "kind": "switch",
+      "label": "Preview in Search",
+      "description": "Read the picked conversation beside the list.",
+      "default": true
+    },
+    "new_triggers": {
+      "kind": "switch",
+      "label": "Type @, # and /",
+      "description": "In New thread: @ adds a past conversation, # an issue or pull request, / a saved prompt. The buttons stay either way.",
+      "default": true
+    },
+    "new_similar": {
+      "kind": "switch",
+      "label": "Suggest similar conversations",
+      "description": "While you write a new thread, show past ones about the same thing.",
+      "default": true
+    },
+    "new_memory": {
+      "kind": "switch",
+      "label": "Remember choices per project",
+      "description": "A project brings back the agent, model and worktree it was last started with.",
+      "default": true
     }
   },
   "terminal_padding": [16, 10],

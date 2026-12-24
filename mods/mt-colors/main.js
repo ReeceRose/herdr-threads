@@ -1,20 +1,16 @@
-// Colors: a preset, or your own with a color wheel. Pick what to color on the
+// Colours: your own, with a colour wheel. Pick what to color on the
 // left, drag on the wheel and the brightness bar, or type a hex. The
-// window follows as you drag: it writes themes/my-threads.json, a normal Herdr
-// theme, so terminals and Herdr's own screens change too. The shades between
-// (borders, hovers, dialogs) are Herdr's, worked out from background and text.
+// window follows as you drag (palette.js writes the theme). Threads settings
+// opens this, and has the presets.
 // Changing something while another theme shows starts from that theme.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { readFile, writeFile } from "fs/promises";
-import { theme, settings, run, props, closeOverlay, appHome, checking } from "herdr";
+import { settings, props, closeOverlay, checking, shared } from "herdr";
 import { R, paint } from "./ui.js";
-import { PRESETS } from "./presets.js";
 import { hsv, hex, mix, contrast, readable } from "./color.js";
+import { shownColors, savedColors, saveColors, ours } from "./palette.js";
 
-const NAME = "my-threads";
-const PATH = () => `${appHome()}/themes/${NAME}.json`;
 const ROLES = [
   ["accent", "Accent"],
   ["background", "Background"],
@@ -29,36 +25,12 @@ const BAR = 18;
 const I = (name) => `mods/mt-colors/${name}`;
 const sidebar = (m) => mix(m.background, m.foreground, 0.025);
 
-// A theme's colors as we edit them.
-function modelOf(t) {
-  return {
-    background: t.background.slice(0, 7),
-    foreground: t.foreground.slice(0, 7),
-    accent: t.accent.slice(0, 7),
-    surface: t.surface.slice(0, 7),
-    working: t.working.slice(0, 7),
-    blocked: t.blocked.slice(0, 7),
-    done: t.done.slice(0, 7),
-    ansi: Array.from({ length: 16 }, (_, i) => t[`ansi${i}`].slice(0, 7)),
-  };
-}
-
-function fileOf(m) {
-  return {
-    background: m.background,
-    foreground: m.foreground,
-    selection: mix(m.background, m.accent, 0.35),
-    cursor: m.foreground,
-    ansi: m.ansi,
-    colors: { accent: m.accent, accent_foreground: readable(m.accent), surface: m.surface, chrome: m.surface, working: m.working, blocked: m.blocked, done: m.done },
-  };
-}
-
 export default class Colors extends View {
   init(_props, cx) {
     this.role = "accent";
-    this.m = modelOf(theme());
+    this.m = shownColors();
     this.undo = [];
+    this.picked = shared("mt.picked")?.at; // the last preset picked in settings
     this.drag = null; // "wheel" | "bar"
     this.hex = InputState.new({ value: this.m.accent });
     this.hex.on("change", (_e, cx) => {
@@ -72,17 +44,13 @@ export default class Colors extends View {
     this.at = hsv(this.m.accent); // kept apart: black and gray have no hue
     if (checking()) return;
     cx.timer.every(80, (cx) => this.flush(cx));
-    // Our own theme as written: theme() has Herdr's adjustments for contrast.
-    if (settings().theme !== NAME) return;
+    if (!ours()) return;
     cx.spawn(async (cx) => {
-      try {
-        const { background, foreground, ansi, colors } = JSON.parse(await readFile(PATH(), "utf8"));
-        const { accent, surface, working, blocked, done } = colors;
-        if (this.undo.length || [accent, surface, working, blocked, done].some((c) => !c)) return;
-        this.m = { background, foreground, accent, surface, working, blocked, done, ansi };
-        this.pick(this.role);
-        cx.notify();
-      } catch {} // edited by hand into something else: what shows will do
+      const m = await savedColors();
+      if (!m || this.undo.length) return;
+      this.m = m;
+      this.pick(this.role);
+      cx.notify();
     });
   }
 
@@ -113,23 +81,25 @@ export default class Colors extends View {
     this.pick(this.role);
   }
 
-  // One write at a time, the newest colors; then show the theme if another is.
+  // One write at a time, the newest colors.
   flush(cx) {
+    // A preset picked in settings meanwhile: go on from that.
+    const p = shared("mt.picked");
+    if (p && p.at !== this.picked) {
+      this.picked = p.at;
+      this.remember();
+      this.m = p.m;
+      this.dirty = false;
+      this.pick(this.role);
+      cx.notify();
+    }
     if (!this.dirty || this.writing) return;
     this.dirty = false;
     this.writing = true;
-    const text = `${JSON.stringify(fileOf(this.m), null, 2)}\n`;
+    const m = this.m;
     cx.spawn(async (cx) => {
       try {
-        // Herdr keeps a theme for light and one for dark, and app.theme sets the
-        // one our colors are. To take the place of what shows, be like it first.
-        if (settings().theme !== NAME) {
-          await writeFile(PATH(), JSON.stringify(fileOf(modelOf(theme()))));
-          await cx.sleep(400);
-          run("app.theme", { name: NAME });
-          await cx.sleep(200);
-        }
-        await writeFile(PATH(), text);
+        await saveColors(m, cx);
         this.error = "";
       } catch (error) {
         this.error = String(error?.message ?? error);
@@ -200,8 +170,6 @@ export default class Colors extends View {
     const now = this.m[this.role];
     const knob = (x, y) => div().absolute().left(x - 7).top(y - 7).size(14).rounded(7).border_2().border_color("#ffffff").bg(now).shadow_md();
     const angle = h * 2 * Math.PI;
-    const same = (x) => Object.keys(this.m).every((k) => String(x[k]) === String(this.m[k]));
-    const preset = PRESETS.find(same);
     return v_flex()
       .id("mt-colors")
       .w_full()
@@ -219,45 +187,12 @@ export default class Colors extends View {
           .pl(16)
           .pr(8)
           .items_center()
-          .child(div().flex_1().font_semibold().child("Colors"))
+          .child(div().flex_1().font_semibold().child("Colours"))
           .when(this.undo.length > 0, (el) => el.child(this.button(t, "mc-undo", "Undo", () => {
             const last = this.undo.pop();
             if (last) this.whole(last);
           })))
           .child(this.button(t, "mc-close", svg(I("x.svg")).size(15), () => closeOverlay(props().overlay))),
-      )
-      .child(
-        h_flex().px(12).pb(12).gap(4).children(
-          [...PRESETS, null].map((x) => {
-            const on = x === (preset ?? null);
-            const c = x ?? this.m;
-            return v_flex()
-              .id(`mc-p-${x?.name ?? "custom"}`)
-              .flex_1()
-              .p(4)
-              .gap(5)
-              .items_center()
-              .rounded(R(9))
-              .text_size(11.5)
-              .text_color(on ? t.foreground : t.muted)
-              .when(on, (el) => el.bg(t.selected))
-              .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-              .when(Boolean(x), (el) =>
-                el.cursor_pointer().hover((s) => s.text_color(t.foreground)).on_click((_e, cx) => {
-                  this.remember();
-                  const { name, ...m } = x;
-                  this.whole(m);
-                  cx.notify();
-                }),
-              )
-              .child(
-                h_flex().w_full().h(30).px(7).gap(4).items_center().rounded(R(6)).border(1).border_color(t.input).bg(c.background)
-                  .child(div().flex_1().h(4).rounded(2).bg(c.foreground))
-                  .child(div().size(9).flex_none().rounded(5).bg(c.accent)),
-              )
-              .child(x?.name ?? "Custom");
-          }),
-        ),
       )
       .child(
         h_flex()

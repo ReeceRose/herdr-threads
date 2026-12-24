@@ -1,4 +1,4 @@
-// Edit to taste, or add your own: Colors shows them in this order.
+// Edit to taste, or add your own: Threads settings shows them in this order.
 export const PRESETS = [
   {"name": "Midnight", "background": "#09090b", "foreground": "#ececee", "accent": "#60a5fa", "surface": "#0e0e10", "working": "#7dd3fc", "blocked": "#fcd34d", "done": "#6ee7b7", "ansi": ["#45484f", "#dc8c95", "#a6bd91", "#d8be87", "#96b2d7", "#b5a2ce", "#8cbdc3", "#d2d4d9", "#818793", "#f0a5ad", "#bad5a2", "#ead2a1", "#b0cbef", "#cbb7e6", "#a4d5db", "#f0f0f2"]},
   {"name": "Ember", "background": "#0d0a09", "foreground": "#ececee", "accent": "#fb923c", "surface": "#14100e", "working": "#7dd3fc", "blocked": "#fcd34d", "done": "#6ee7b7", "ansi": ["#45484f", "#dc8c95", "#a6bd91", "#d8be87", "#96b2d7", "#b5a2ce", "#8cbdc3", "#d2d4d9", "#818793", "#f0a5ad", "#bad5a2", "#ead2a1", "#b0cbef", "#cbb7e6", "#a4d5db", "#f0f0f2"]},

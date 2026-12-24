@@ -3,7 +3,8 @@
 // Sections and their options, in order. An option of the layout named in none
 // goes to the last one, so a new one shows up here by itself.
 const SECTIONS = [
-  ["Threads", ["settled", "working", "compact"]],
+  ["Threads", ["settled", "working", "pinned", "compact", "ask_worktree"]],
+  ["Search and New thread", ["search_preview", "new_triggers", "new_similar", "new_memory"]],
   ["Look", ["corners", "motion", "band"]],
 ];
 
@@ -18,6 +19,16 @@ export function sections(options) {
       ...(i === SECTIONS.length - 1 ? all.filter(([k]) => !named.has(k)) : []),
     ],
   ]).filter(([, rows]) => rows.length);
+}
+
+const COLORS = 3; // the room the color presets take under the right column, in options
+
+/** The sections in two columns, each in the one with less in it so far. */
+export function columns(sections) {
+  const out = [[], []];
+  const size = (column) => column.reduce((n, [, rows]) => n + rows.length, column === out[1] ? COLORS : 0);
+  for (const s of sections) out[size(out[1]) < size(out[0]) ? 1 : 0].push(s);
+  return out.filter((c) => c.length);
 }
 
 /** settings.json's text with one option of a layout set. Throws rather than lose what it can't read. */

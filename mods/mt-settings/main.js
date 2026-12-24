@@ -1,15 +1,19 @@
 // Settings of this layout and its mods, in one panel. The options are the ones
 // the layout declares (layouts/my-threads.json, "options"): declare another
 // there and it shows up here, and in Settings > Look, which holds the same
-// ones. Both write settings.json, under layouts.<layout>. A window, so the
+// ones. Both write settings.json, under layouts.<layout>. The colors are apart,
+// a theme (palette.js): a preset, or your own from mt-colors, which are kept
+// when you try a preset (shared "mt.custom"). A window, so the
 // layout is seen changing beside it. Esc closes.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { writeFile } from "fs/promises";
-import { run, props, closeOverlay, appHome, readTextFile, layout, layoutOptions, shared, checking } from "herdr";
+import { run, props, closeOverlay, appHome, readTextFile, layout, layoutOptions, shared, setShared, checking } from "herdr";
 import { R, paint } from "./ui.js";
-import { sections, withOption } from "./options.js";
+import { PRESETS } from "./presets.js";
+import { shownColors, savedColors, saveColors, presetOf, ours } from "./palette.js";
+import { sections, columns, withOption } from "./options.js";
 
 const PATH = () => `${appHome()}/settings.json`;
 const own = (el) => el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()); // else it drags the window
@@ -18,6 +22,7 @@ export default class Settings extends View {
   init(_props, cx) {
     this.error = "";
     this.queue = [];
+    this.colors = null; // what shows, as written
     this.handle = cx.focus_handle();
     if (!checking()) this.handle.focus();
   }
@@ -42,6 +47,89 @@ export default class Settings extends View {
       this.writing = false;
       cx.notify();
     });
+  }
+
+  // Reads the theme again when what shows has changed.
+  follow(cx) {
+    const now = JSON.stringify([ours(), shownColors()]);
+    if (now === this.seen) return;
+    this.seen = now;
+    cx.spawn(async (cx) => {
+      const m = (ours() && (await savedColors())) || shownColors();
+      if (now !== this.seen) return;
+      this.colors = m;
+      cx.notify();
+    });
+  }
+
+  // Your own colors are remembered before others take their place.
+  color(m, cx) {
+    if (this.coloring) return;
+    this.coloring = true;
+    cx.spawn(async (cx) => {
+      try {
+        const had = await savedColors();
+        if (had && !presetOf(had)) setShared("mt.custom", had);
+        await saveColors(m, cx);
+        setShared("mt.picked", { at: Date.now(), m }); // for Colours, if it is open
+        this.colors = m;
+        this.error = "";
+      } catch (error) {
+        this.error = `Couldn't save: ${error?.message ?? error}`;
+      }
+      this.coloring = false;
+      cx.notify();
+    });
+  }
+
+  // The presets, and your own colors if you made some.
+  palette(t, line) {
+    const m = this.colors ?? shownColors();
+    const preset = presetOf(m);
+    const custom = preset ? shared("mt.custom") : m;
+    const tiles = [...PRESETS, ...(custom ? [{ name: "Custom", ...custom }] : [])];
+    const tile = (x) => {
+      const on = x.name === (preset?.name ?? "Custom");
+      return v_flex()
+        .w("25%")
+        .p(3)
+        .child(
+          own(v_flex().id(`mst-c-${x.name}`))
+            .p(4)
+            .gap(5)
+            .items_center()
+            .rounded(R(9))
+            .text_size(12)
+            .cursor_pointer()
+            .text_color(on ? t.foreground : t.muted)
+            .when(on, (el) => el.bg(t.selected))
+            .hover((s) => s.text_color(t.foreground))
+            .on_click((_e, cx) => {
+              if (on) return;
+              const { name, ...colors } = x;
+              this.color(colors, cx);
+            })
+            .child(
+              h_flex().w_full().h(30).px(9).gap(5).items_center().rounded(R(6)).border(1).border_color(t.input).bg(x.background)
+                .child(div().flex_1().h(4).rounded(2).bg(x.foreground))
+                .child(div().size(9).flex_none().rounded(5).bg(x.accent)),
+            )
+            .child(x.name),
+        );
+    };
+    return v_flex()
+      .py(6)
+      .when(line, (el) => el.border_t(1).border_color(t.border))
+      .child(
+        h_flex()
+          .pl(16)
+          .pr(8)
+          .pt(2)
+          .items_center()
+          .child(div().flex_1().text_size(12).text_color(t.dim).child("Colours"))
+          .child(this.button(t, "mst-colors", "Customize…", () => run("mod.open", { name: "mt-colors" }))),
+      )
+      .child(h_flex().flex_wrap().px(9).pt(4).children(tiles.map(tile)));
   }
 
   toggle(t, key, on) {
@@ -100,6 +188,19 @@ export default class Settings extends View {
       .child(div().flex_none().child(control));
   }
 
+  group(t, title, rows, now, line) {
+    return v_flex()
+      .py(6)
+      .when(line, (el) => el.border_t(1).border_color(t.border))
+      .child(div().px(16).pt(6).pb(2).text_size(12).text_color(t.dim).child(title))
+      .children(
+        rows.map(([key, option]) => {
+          const value = now[key] ?? option.default;
+          return this.row(t, option.label, option.description, option.kind === "switch" ? this.toggle(t, key, value) : this.choice(t, key, option, value));
+        }),
+      );
+  }
+
   button(t, id, label, click) {
     return own(div().id(id))
       .px(9)
@@ -112,10 +213,13 @@ export default class Settings extends View {
       .child(label);
   }
 
-  render() {
+  render(cx) {
     const t = paint();
     const now = layoutOptions() ?? {};
     const groups = sections(layout()?.options);
+    const sides = columns(groups);
+    if (!sides.length) sides.push([]);
+    if (!checking()) this.follow(cx);
     return v_flex()
       .id("mt-settings")
       .track_focus(this.handle)
@@ -143,20 +247,20 @@ export default class Settings extends View {
           .child(this.button(t, "mst-close", svg("mods/mt-threads/x.svg").size(15), () => this.close())),
       )
       .when(groups.length === 0, (el) => el.child(div().px(16).pb(14).text_color(t.muted).child("This layout has no options.")))
-      .children(
-        groups.map(([title, rows]) =>
-          v_flex()
-            .py(6)
-            .border_t(1)
-            .border_color(t.border)
-            .child(div().px(16).pt(6).pb(2).text_size(12).text_color(t.dim).child(title))
-            .children(
-              rows.map(([key, option]) => {
-                const value = now[key] ?? option.default;
-                return this.row(t, option.label, option.description, option.kind === "switch" ? this.toggle(t, key, value) : this.choice(t, key, option, value));
-              }),
-            ),
-        ),
+      // Side by side, so that everything shows at once.
+      .child(
+        h_flex()
+          .items_stretch()
+          .border_t(1)
+          .border_color(t.border)
+          .children(sides.map((column, i) =>
+            v_flex()
+              .flex_1()
+              .min_w(0)
+              .when(i > 0, (el) => el.border_l(1).border_color(t.border))
+              .children(column.map(([title, rows], n) => this.group(t, title, rows, now, n > 0)))
+              .when(i === sides.length - 1, (el) => el.child(this.palette(t, column.length > 0))),
+          )),
       )
       .when(Boolean(this.error), (el) => el.child(div().px(16).pb(10).text_size(12).text_color(t.blocked).child(this.error)))
       .child(
@@ -166,10 +270,6 @@ export default class Settings extends View {
           .gap(2)
           .border_t(1)
           .border_color(t.border)
-          .child(this.button(t, "mst-colors", "Colors…", () => {
-            this.close();
-            run("mod.open", { name: "mt-colors" });
-          }))
           .child(this.button(t, "mst-keys", "Shortcuts…", () => {
             this.close();
             run("app.help");

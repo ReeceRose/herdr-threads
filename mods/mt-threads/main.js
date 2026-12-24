@@ -1,16 +1,17 @@
 // Modified from herdr-layout-examples (Apache-2.0); see NOTICE.
 //
 // my-threads' sidebar: every tab of every space as one inbox
-// of work. Pinned on top, then active (newest first; activity never
-// reshuffles), then the shelves: working (its agent is busy; the option
+// of work. Pinned on top (the option "pinned"), then the threads that need you, then the other active ones (newest
+// first; other activity never reshuffles), then the shelves: working (its agent is busy; the option
 // "working"), snoozed and settled. A shelf stays folded or open as you left
-// it; folded, it hides all its rows. A row: its
-// project, its status (needs you, done, working for how long) or how long
-// since it last changed; its name; its branch, its agent's model (read from the
+// it; folded, it hides all its rows. A row is two lines: its name, and its
+// status (needs you, done, working for how long) or how long since it last
+// changed; then its project, its branch, its agent's model (read from the
 // transcript by mt-search's history.py, so from the first reply on, and only
-// on this computer) and the icons of what runs in it.
+// on this computer) and the icons of what runs in it. Snoozed and settled rows,
+// and every row with the option "compact", are one line: no project name, branch or model.
 // A thread New thread or Search named follows its conversation's title, read
-// the same way; one you renamed keeps your name.
+// the same way; one you renamed keeps your name, until you use /rename in it.
 // A project is a repo, worked out from git (a worktree's space belongs
 // to its repo); a space outside git is its own. Quiet rows recede so the
 // ones that need you stand out. Hover a row to snooze, pin or settle it;
@@ -30,8 +31,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
-import { spaces, panes, run, shared, setShared, openOverlay, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
-import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed } from "./ui.js";
+import { spaces, panes, run, shared, setShared, openOverlay, notify, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
+import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed, enabled, inUse } from "./ui.js";
 import { modelName } from "./model.js";
 import { changes } from "./motion.js";
 import { renames } from "./titles.js";
@@ -43,7 +44,7 @@ const PR = {
   CLOSED: { icon: "git-pull-request-closed", color: "del" },
 };
 const PR_EVERY = 180e3;
-const MODELS_EVERY = 10e3;
+const MODELS_EVERY = 3e3;
 const FRESH = 50; // long enough for a changed row's first frame to be drawn
 const DEFAULT_BRANCHES = ["main", "master", "trunk", "develop"];
 const I = (name) => `mods/mt-threads/${name}.svg`;
@@ -142,13 +143,21 @@ export default class Threads extends View {
     cx.spawn(async (cx) => {
       try {
         const r = await exec("python3", ["-I", `${appHome()}/mods/mt-search/history.py`, "--models"], { timeout: 30e3 });
-        const { models, titles } = JSON.parse(r.stdout);
+        const { models, ...named } = JSON.parse(r.stdout);
         if (JSON.stringify(models) !== JSON.stringify(this.models)) {
           this.models = models;
           cx.notify();
         }
         const tabs = spaces().flatMap((w) => w.tabs);
-        for (const { id, name } of renames(tabs, panes(), titles, shared("mt.auto") ?? {}, nameOf)) {
+        const applied = shared("mt.renamed") ?? {};
+        const changed = renames(tabs, panes(), named, shared("mt.auto") ?? {}, applied, nameOf);
+        const given = changed.filter((x) => x.given !== undefined).map((x) => [x.id, x.given]);
+        if (given.length) {
+          const kept = Object.entries(applied).filter(([tab]) => tabs.some((c) => c.id === tab));
+          setShared("mt.renamed", Object.fromEntries([...kept, ...given]));
+        }
+        for (const { id, name } of changed) {
+          if (!name) continue;
           autoNamed(name);
           run("tab.rename", { id, name });
         }
@@ -174,6 +183,7 @@ export default class Threads extends View {
           this.repos[location] = key && {
             key: JSON.stringify([on, key]),
             name: (key.endsWith("/.git") ? key.slice(0, -5) : key).split("/").pop(),
+            top: top.stdout.trim(),
             linked: key !== `${top.stdout.trim()}/.git`,
           };
         } catch { this.repos[location] = null; }
@@ -200,33 +210,52 @@ export default class Threads extends View {
     return { key: r.key, name: r.name, first, machine: w.machine };
   }
 
-  settle(w, c) {
-    if (layoutOptions().settled === false) return this.end(w, c);
+  settle(w, c, cx) {
+    if (layoutOptions().settled === false) return this.end(w, c, cx);
     run("tab.settle", { id: c.id });
     this.forget(c.id);
   }
 
   // Its pin and snooze.
   forget(id) {
-    if (this.pins().includes(id)) this.togglePin(id);
+    if ((shared("mt.pins") ?? []).includes(id)) this.togglePin(id);
     if (this.snoozed()[id]) this.snooze(id, null);
   }
 
   // Closes the thread: the tab goes and its terminals end. An agent
   // in the middle of something is only stopped on a second click. A linked
-  // worktree's last thread offers to remove the worktree (the `worktree`
-  // dialog; Esc keeps it), by folder: its space closes with the last tab.
-  end(w, c) {
+  // worktree's last thread leaves the worktree, and asks whether to keep it
+  // (mt-worktree), or only says so with the option "ask_worktree" off.
+  end(w, c, cx) {
     if ((c.status === "working" || c.status === "blocked") && this.stopping !== c.id) {
       this.stopping = c.id;
       return;
     }
     this.stopping = null;
-    const linked = this.repos[JSON.stringify([w.machine ?? null, w.folder])]?.linked;
-    const last = w.tabs.every((x) => x.id === c.id);
+    const repo = this.repos[JSON.stringify([w.machine ?? null, w.folder])];
+    const last = repo?.linked && !inUse([w.folder, repo.top], w.machine, c.id);
+    const terminals = panes().filter((p) => p.tab === c.id && p.terminal).map((p) => p.terminal);
     run("tab.close", { id: c.id, confirmed: true });
     this.forget(c.id);
-    if (last && linked) openOverlay({ mod: "worktree", kind: "dialog", width: 440, height: 190, props: { folder: w.folder, machine: w.machine, action: "remove" } });
+    if (!last) return;
+    if (enabled("ask_worktree")) openOverlay({ mod: "mt-worktree", kind: "dialog", modal: true, frame: "none", width: 440, props: { folder: w.folder, machine: w.machine, tab: c.id, terminals } });
+    else this.remind(w, cx);
+  }
+
+  // The worktree is still on disk, its space gone with the last tab: a
+  // notification names it, and a click opens it again. Nothing is deleted.
+  remind(w, cx) {
+    const { folder, machine } = w;
+    cx.spawn(async () => {
+      const r = await exec("git", ["--no-optional-locks", "status", "--porcelain"], { cwd: folder, on: machine }).catch(() => ({ code: 1 }));
+      const dirty = r.code === 0 && r.stdout.trim() !== "";
+      notify({
+        title: `Worktree kept: ${folder.split(/[\\/]/).filter(Boolean).pop()}`,
+        body: dirty ? "Has uncommitted changes. Click to reopen." : "Click to reopen.",
+        level: dirty ? "warning" : "info",
+        action: { name: "space.new", args: { folder, machine: machine ?? "" } },
+      });
+    });
   }
 
   snoozed() {
@@ -296,12 +325,13 @@ export default class Threads extends View {
       .child(`#${pr.number}`);
   }
 
+  // None with the option "pinned" off; they are kept for when it is on again.
   pins() {
-    return shared("mt.pins") ?? [];
+    return layoutOptions().pinned === true ? (shared("mt.pins") ?? []) : [];
   }
 
   togglePin(id) {
-    const pins = this.pins();
+    const pins = shared("mt.pins") ?? [];
     setShared("mt.pins", pins.includes(id) ? pins.filter((p) => p !== id) : [...pins, id]);
   }
 
@@ -326,7 +356,7 @@ export default class Threads extends View {
       .hover((s) => s.text_color(C.text).bg(C.hover))
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        onClick();
+        onClick(cx);
         cx.notify();
       })
       .when(Boolean(icon), (el) => el.child(svg(I(icon)).size(13)))
@@ -464,7 +494,7 @@ export default class Threads extends View {
         ? h_flex()
             .gap(2)
             .child(this.button(`mt-un-${c.id}`, "Unsettle", "", () => run("tab.unsettle", { id: c.id })))
-            .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : "Close", "x", () => this.end(w, c)))
+            .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : "Close", "x", (cx) => this.end(w, c, cx)))
         : asleep
           ? this.button(`mt-wake-${c.id}`, "Wake", "clock", () => this.snooze(c.id, null))
           : h_flex()
@@ -474,14 +504,24 @@ export default class Threads extends View {
                   this.snoozing = this.snoozing === c.id ? null : c.id;
                 }).tooltip("Snooze"),
               )
-              .child(this.button(`mt-pin-${c.id}`, pinned ? "Unpin" : "", "pin", () => this.togglePin(c.id)).tooltip(pinned ? "Unpin" : "Pin to top"))
-              .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : keeps ? "Settle" : "Close", keeps ? "check" : "x", () => this.settle(w, c)).when(this.stopping === c.id, (el) => el.text_color(C.blocked)))
+              .when(layoutOptions().pinned === true, (el) =>
+                el.child(this.button(`mt-pin-${c.id}`, pinned ? "Unpin" : "", "pin", () => this.togglePin(c.id)).tooltip(pinned ? "Unpin" : "Pin to top")),
+              )
+              .child(this.button(`mt-settle-${c.id}`, this.stopping === c.id ? "Stop and close?" : keeps ? "Settle" : "Close", keeps ? "check" : "x", (cx) => this.settle(w, c, cx)).when(this.stopping === c.id, (el) => el.text_color(C.blocked)))
       : asleep
         ? div().text_size(12).text_color(C.working).child(until(this.snoozed()[c.id].until))
         : st
           ? h_flex().gap(4).items_center().text_size(12).text_color(st.color).child(svg(I(st.icon)).size(13).flex_none().when(Boolean(st.spin), (el) => el.spin(1000))).child(st.label)
           : div().text_size(12).text_color(C.dim).child(age(c.settled ? c.settled_at : c.changed_at));
-    const short = c.settled || asleep;
+    const line = compact || c.settled || asleep; // one line, not two
+    const folder = !lead?.cwd ? null : lead.cwd === home() ? "~" : lead.cwd.split("/").pop() || "/";
+    const icons = programs.filter((p) => p.icon).slice(0, 3).map((p) => glyph(p, 14, C.muted));
+    // At the end of either line; alone on its line, the name needs the model's room.
+    const facts = (el) =>
+      el
+        .when(Boolean(pr), (el) => el.child(this.badge(c, pr)))
+        .when(Boolean(model) && !line, (el) => el.child(div().flex_none().child(model)))
+        .children(icons);
     const fresh = this.fresh[c.id];
     const arriving = Boolean(fresh?.moved);
     const ms = (n) => (this.motion() === "all" ? n : 1);
@@ -489,8 +529,8 @@ export default class Threads extends View {
       .id(`mt-row-${c.id}`)
       .mx(8)
       .px(10)
-      .py(short ? 6 : compact ? 5 : 8)
-      .gap(short ? 0 : 3)
+      .py(line ? 5 : 6)
+      .gap(line ? 0 : 1)
       .rounded(R(10))
       .cursor_pointer()
       .when(here, (el) => el.bg(C.rowOn))
@@ -528,32 +568,40 @@ export default class Threads extends View {
           .items_center()
           .text_size(12)
           .text_color(C.dim)
-          .child(this.square(t, pj))
-          .child(div().truncate().child(pj.name))
-          .when(Boolean(pj.machine), (el) => el.child(div().flex_none().px(5).rounded(R(4)).bg(C.row).text_size(11).child(pj.machine)))
-          .child(div().flex_1())
-          .when(pinned && !hovered, (el) => el.child(svg(I("pin")).size(12).text_color(C.dim)))
-          .child(right),
+          .when(line, (el) => el.child(this.square(t, pj)))
+          .child(
+            div()
+              .flex_1()
+              .min_w(0)
+              .truncate()
+              .text_size(line ? 13 : 14)
+              .font_medium()
+              .text_color(c.settled || asleep ? C.muted : C.text)
+              .child(threadName(c, lead?.program)),
+          )
+          // Hovered, the buttons need the room; the pull request is one to click.
+          .when(line, (el) => (hovered ? el.when(Boolean(pr), (el) => el.child(this.badge(c, pr))) : facts(el)))
+          .when(pinned && !hovered, (el) => el.child(svg(I("pin")).size(12).flex_none().text_color(C.dim)))
+          .child(div().flex_none().child(right)),
       )
-      .when(!short, (el) =>
-        el
-          .child(div().truncate().text_size(14).font_medium().text_color(C.text).child(threadName(c, lead?.program)))
-          .when(!compact || here || Boolean(pr), (el) => el.child(
-            h_flex()
-              .h(18)
-              .gap(6)
-              .items_center()
-              .text_size(12)
-              .text_color(C.dim)
-              .when(Boolean(lead?.branch), (el) => el.child(svg(I("git-branch")).size(12)).child(div().flex_1().truncate().child(lead.branch)))
-              .when(!lead?.branch && Boolean(lead?.cwd), (el) => el.child(svg(I("folder")).size(12).flex_none()).child(div().flex_1().truncate().child(lead.cwd === home() ? "~" : lead.cwd.split("/").pop() || "/")))
-              .when(!lead?.branch && !lead?.cwd, (el) => el.child(div().flex_1()))
-              .when(Boolean(pr), (el) => el.child(this.badge(c, pr)))
-              .when(Boolean(model), (el) => el.child(div().flex_none().child(model)))
-              .children(programs.filter((p) => p.icon).slice(0, 3).map((p) => glyph(p, 14, C.muted))),
-          )),
+      .when(!line, (el) =>
+        el.child(
+          h_flex()
+            .h(18)
+            .gap(6)
+            .items_center()
+            .text_size(12)
+            .text_color(C.dim)
+            .child(this.square(t, pj))
+            .child(div().flex_none().max_w(110).truncate().child(pj.name))
+            .when(Boolean(pj.machine), (el) => el.child(div().flex_none().px(5).rounded(R(4)).bg(C.row).text_size(11).child(pj.machine)))
+            .when(Boolean(lead?.branch), (el) => el.child(svg(I("git-branch")).size(12).flex_none()).child(div().flex_1().min_w(0).truncate().child(lead.branch)))
+            // A folder named like its project would say it twice.
+            .when(!lead?.branch && Boolean(folder) && folder !== pj.name, (el) => el.child(svg(I("folder")).size(12).flex_none()).child(div().flex_1().min_w(0).truncate().child(folder)))
+            .when(!lead?.branch && (!folder || folder === pj.name), (el) => el.child(div().flex_1()))
+            .when(true, facts),
+        ),
       )
-      .when(short, (el) => el.child(div().truncate().text_size(13).text_color(C.muted).child(threadName(c, lead?.program))))
       .when(this.snoozing === c.id, (el) =>
         el.child(
           h_flex()
@@ -616,12 +664,13 @@ export default class Threads extends View {
     const pinned = pins.map((id) => rows.find((r) => r.c.id === id && awake(r))).filter(Boolean);
     const busy = (r) => layoutOptions().working !== false && r.c.status === "working";
     const rest = rows.filter((r) => awake(r) && !pins.includes(r.c.id));
-    const active = rest.filter((r) => !busy(r)).sort((a, b) => num(b.c.id) - num(a.c.id));
+    const needs = (r) => r.c.status === "blocked";
+    const active = rest.filter((r) => !busy(r)).sort((a, b) => needs(b) - needs(a) || num(b.c.id) - num(a.c.id));
     const working = rest.filter(busy).sort((a, b) => (b.c.working_since ?? 0) - (a.c.working_since ?? 0));
     const snoozed = rows.filter((r) => this.asleep(r.c)).sort((a, b) => this.snoozed()[a.c.id].until - this.snoozed()[b.c.id].until);
     const settled = rows.filter((r) => r.c.settled).sort((a, b) => (b.c.settled_at ?? 0) - (a.c.settled_at ?? 0));
 
-    const place = (r) => (r.c.settled ? "settled" : this.asleep(r.c) ? "snoozed" : pins.includes(r.c.id) ? "pinned" : busy(r) ? "working" : "active");
+    const place = (r) => (r.c.settled ? "settled" : this.asleep(r.c) ? "snoozed" : pins.includes(r.c.id) ? "pinned" : needs(r) ? "needs" : busy(r) ? "working" : "active");
     this.notice(every.map((r) => ({ id: r.c.id, status: r.c.status, place: place(r) })), cx);
 
     const draw = (r) => this.row(t, r, all);
@@ -681,7 +730,6 @@ export default class Threads extends View {
           .border_color(C.line)
           .child(this.icon("mt-settings", "settings", "Herdr settings", "app.settings").on_click(() => run("app.settings", { section: "look" })))
           .child(this.icon("mt-options", "sliders", "Threads settings").on_click(() => run("mod.open", { name: "mt-settings" })))
-          .child(this.icon("mt-palette", "palette", "Colors").on_click(() => run("mod.open", { name: "mt-colors" })))
           .child(this.icon("mt-keys", "keyboard", "Keyboard shortcuts", "app.help").on_click(() => run("app.help"))),
       );
   }

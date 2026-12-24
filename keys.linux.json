@@ -11,6 +11,18 @@
     "ctrl-p": "mt-new.project",
     "ctrl-g": "mt-new.agent",
     "ctrl-e": "mt-new.effort",
-    "ctrl-b": "mt-new.worktree"
+    "ctrl-b": "mt-new.worktree",
+    "ctrl-l": "mt-new.model",
+    "ctrl-shift-enter": "mt-new.more"
+  },
+  "mod:mt-search": {
+    "ctrl-enter": "mt-search.fork",
+    "ctrl-n": "mt-search.new",
+    "ctrl-shift-c": "mt-search.copy",
+    "ctrl-p": "mt-search.here",
+    "ctrl-d": "mt-search.time"
+  },
+  "mod:mt-worktree": {
+    "ctrl-shift-w": "mt-worktree.close"
   }
 }

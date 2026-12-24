@@ -43,11 +43,12 @@ def main():
     for mod in MODS:
         # Files Herdr writes there (types, jsconfig.json) stay.
         shutil.copytree(f"{REPO}/mods/{mod}", f"{APP}/mods/{mod}", dirs_exist_ok=True, ignore=shutil.ignore_patterns("__pycache__", ".DS_Store"))
-        shutil.copy(f"{REPO}/shared/ui.js", f"{APP}/mods/{mod}/ui.js")
+        for name in os.listdir(f"{REPO}/shared"):
+            shutil.copy(f"{REPO}/shared/{name}", f"{APP}/mods/{mod}/{name}")
     if not MODS_ONLY:
         os.makedirs(f"{APP}/layouts", exist_ok=True)
         shutil.copy(f"{REPO}/layouts/my-threads.json", f"{APP}/layouts/my-threads.json")
-        # The colors are the person's once Colors has changed them.
+        # The colors are the person's once Colours has changed them.
         if not os.path.exists(f"{APP}/themes/my-threads.json"):
             os.makedirs(f"{APP}/themes", exist_ok=True)
             shutil.copy(f"{REPO}/themes/my-threads.json", f"{APP}/themes/my-threads.json")
@@ -55,7 +56,7 @@ def main():
     path = f"{APP}/keys.json"
     # Cmd is the Super key elsewhere, which desktops keep for themselves.
     with open(f"{REPO}/{'keys.json' if sys.platform == 'darwin' else 'keys.linux.json'}") as f:
-        ours = {s: k for s, k in json.load(f).items() if not (MODS_ONLY and s.startswith("layout:"))}
+        ours = {s: k for s, k in json.load(f).items() if not (MODS_ONLY and s.startswith("layout:")) and (not s.startswith("mod:") or s[4:] in MODS)}
     if os.path.exists(path):
         with open(path) as f:
             text = f.read()

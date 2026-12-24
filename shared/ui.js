@@ -2,12 +2,12 @@
 // (a mod can only import from its own folder), so edit it in shared/.
 //
 // Colors are the theme's: whatever is picked in Settings > Look, or made in
-// Colors (mt-colors). The layout's own options there (layouts/my-threads.json)
+// Colours (mt-colors). The layout's own options there (layouts/my-threads.json)
 // add corners and density; in another layout those are the defaults.
 //
 // Call paint() first in render(): it reads the look, and C and R follow.
 
-import { theme, layoutOptions, spaces, shared, setShared } from "herdr";
+import { theme, layoutOptions, spaces, panes, shared, setShared } from "herdr";
 
 const CORNERS = { round: 1, subtle: 0.5, square: 0 };
 const alpha = (color, aa) => color.slice(0, 7) + aa;
@@ -53,12 +53,25 @@ export function paint() {
   return t;
 }
 
+/** Whether a switch of this layout is on. In a layout without it, it is. */
+export const enabled = (key) => layoutOptions()?.[key] !== false;
+
 /** What a thread is called. Herdr calls one nobody named by its number: say
  *  what runs in it instead, or that it's a plain terminal. */
 export function threadName(c, program) {
   if (!c) return "";
   if (c.named || !/^\d+$/.test(c.name)) return c.name;
   return program && !program.shell ? program.name : `Terminal ${c.name}`;
+}
+
+/** Whether a tab besides `tab` is in one of these folders on that machine, by
+ *  its space's folder or a terminal's. */
+export function inUse(folders, machine, tab) {
+  const inside = (dir) => folders.some((f) => f && (dir === f || dir?.startsWith(`${f}/`)));
+  const all = panes();
+  return spaces()
+    .filter((s) => (s.machine ?? null) === (machine ?? null))
+    .some((s) => s.tabs.some((c) => c.id !== tab && (inside(s.folder) || all.some((p) => p.tab === c.id && inside(p.cwd)))));
 }
 
 const MAX_NAME = 48;

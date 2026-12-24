@@ -1,0 +1,18 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const src = readFileSync(new URL("../mods/mt-new/models.js", import.meta.url), "utf8");
+const { modelsOf, withModel, takesModel } = await import(`data:text/javascript,${encodeURIComponent(src)}`);
+const claude = { run: ["claude"] };
+const codex = { run: ["/opt/bin/codex"] };
+const cache = { models: [{ slug: "gpt-x", display_name: "GPT X", visibility: "list" }, { slug: "old", visibility: "hide" }] };
+const ids = (...a) => modelsOf(...a).map((m) => m.model);
+assert.deepEqual(ids(claude).slice(0, 2), [null, "fable"]);
+assert.deepEqual(ids(codex, cache), [null, "gpt-x"]);
+assert.deepEqual(ids(codex, null, "mine"), [null, "mine"]);
+assert.deepEqual(ids(codex, cache, "gpt-x"), [null, "gpt-x"]);
+assert.deepEqual([modelsOf({ run: ["opencode"] }), modelsOf(null), takesModel({ run: null })], [[], [], false]);
+assert.deepEqual(withModel(["claude", "--effort", "max"], claude, "opus"), ["claude", "--effort", "max", "--model", "opus"]);
+assert.deepEqual(withModel(["codex"], codex, "gpt-x"), ["codex", "-m", "gpt-x"]);
+assert.deepEqual(withModel(["claude"], claude, null), ["claude"]);
+assert.deepEqual(withModel(["opencode"], { run: ["opencode"] }, "x"), ["opencode"]);
+console.log("ok");

@@ -13,6 +13,18 @@
     "cmd-g": "mt-new.agent",
     "cmd-e": "mt-new.effort",
     "cmd-b": "mt-new.worktree",
-    "cmd-w": "overlay.close"
+    "cmd-w": "overlay.close",
+    "cmd-l": "mt-new.model",
+    "cmd-shift-enter": "mt-new.more"
+  },
+  "mod:mt-search": {
+    "cmd-enter": "mt-search.fork",
+    "cmd-n": "mt-search.new",
+    "cmd-shift-c": "mt-search.copy",
+    "cmd-p": "mt-search.here",
+    "cmd-d": "mt-search.time"
+  },
+  "mod:mt-worktree": {
+    "cmd-w": "mt-worktree.close"
   }
 }

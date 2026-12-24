@@ -6,7 +6,10 @@ What was said (your messages and the agent's replies, not tool output or
 reasoning) goes into a local SQLite full-text index, and only transcripts that
 changed since the last run are read again.
 
-    history.py --sync --query "login bug" --agent codex
+    history.py --sync --query 'login "exact words"' --agent codex
+
+It also reads one conversation (--show, --export) and finds the ones like a new
+message (--similar), for New thread.
 
 To add an agent, write a `files` and a `parse` function and list them in AGENTS.
 """
@@ -14,6 +17,7 @@ To add an agent, write a `files` and a `parse` function and list them in AGENTS.
 import argparse
 import glob
 import json
+import math
 import os
 import re
 import sqlite3
@@ -183,26 +187,81 @@ def words(query):
     return re.findall(r"\w+", query, re.UNICODE)
 
 
-def search(db, query="", agent=None, limit=40):
-    ws = words(query)
-    if query.strip() and not ws:
+def terms(query):
+    """What to look for: "quoted words" as they stand, any other word as a word's start."""
+    out = []
+    for quoted, word in re.findall(r'"([^"]*)"|([^"\s]+)', query):
+        if words(quoted):
+            out.append({"words": words(quoted), "whole": True})
+        out += [{"words": [w], "whole": False} for w in words(word)]
+    return out
+
+
+def fts(term):
+    return f'"{" ".join(term["words"])}"{"" if term["whole"] else "*"}'
+
+
+def inside(cwd, project):
+    """Whether a folder is a project's: in it, or in a worktree of it. One that
+    is gone is told by its path: they are kept as .../<project>/<branch>."""
+    if not cwd:
+        return False
+    cwd, project = cwd.rstrip("/"), project.rstrip("/")
+    if cwd == project or cwd.startswith(f"{project}/"):
+        return True
+    if os.path.isdir(cwd):
+        return os.path.realpath(project_of(cwd)) == os.path.realpath(project)
+    d = os.path.dirname(cwd)
+    while d != os.path.dirname(d) and not f"{HOME}/".startswith(f"{d}/"):
+        # A repo of that name is another project, not where worktrees are kept.
+        if os.path.basename(d) == os.path.basename(project) and not os.path.exists(f"{d}/.git"):
+            return True
+        d = os.path.dirname(d)
+    return False
+
+
+def among(rows, project):
+    """The rows of a project; each folder is looked at once."""
+    ours = {cwd for cwd in {r["cwd"] for r in rows} if inside(cwd, project)} if project else ()
+    return [r for r in rows if not project or r["cwd"] in ours]
+
+
+def named(cwd, name):
+    """Whether a folder below home on the way to `cwd` has `name` in its own."""
+    rel = cwd[len(HOME):] if cwd and cwd.startswith(f"{HOME}/") else cwd or ""
+    return any(name.lower() in part.lower() for part in rel.split("/"))
+
+
+def described(r, **more):
+    return {"agent": r["agent"], "id": r["id"], "cwd": r["cwd"], "branch": r["branch"], "title": r["title"],
+            "updated": int(r["updated"] * 1000), "there": bool(r["cwd"] and os.path.isdir(r["cwd"])), **more}
+
+
+def search(db, query="", agent=None, limit=40, project=None, within=None, branch=None, since=None, until=None):
+    ts = terms(query)
+    if query.strip() and not ts:
         return []
     rows = [dict(r, score=0, role=None, snippet=None) for r in db.execute("SELECT * FROM sessions WHERE ? IS NULL OR agent = ?", (agent, agent))]
-    if ws:
-        # Every word must be somewhere in the conversation, not all in one message.
+    rows = [r for r in among(rows, project) if (not within or named(r["cwd"], within))
+            and (not branch or branch.lower() in (r["branch"] or "").lower())
+            and (since is None or r["updated"] * 1000 >= since)
+            and (until is None or r["updated"] * 1000 < until)]
+    if ts:
+        # Every term must be somewhere in the conversation, not all in one message.
         hits = None
-        for w in ws:
-            found = {r[0] for r in db.execute("SELECT DISTINCT path FROM said WHERE said MATCH ?", (f'"{w}"*',))}
+        for t in ts:
+            found = {r[0] for r in db.execute("SELECT DISTINCT path FROM said WHERE said MATCH ?", (fts(t),))}
             hits = found if hits is None else hits & found
         rows = [r for r in rows if r["path"] in hits]
+        ws = [w.lower() for t in ts for w in t["words"]]
         for r in rows:
             title = [t.lower() for t in words(r["title"])]
-            r["score"] = int(all(any(t.startswith(w.lower()) for t in title) for w in ws))
+            r["score"] = int(all(any(t.startswith(w) for t in title) for w in ws))
     rows.sort(key=lambda r: (-r["score"], -r["updated"]))
     out = rows[:limit]
-    if ws:
+    if ts:
         # The message with the most of the words says why a session is here.
-        match = " OR ".join(f'"{w}"*' for w in ws)
+        match = " OR ".join(map(fts, ts))
         want = {r["path"]: r for r in out}
         for path, role, snip in db.execute(
             "SELECT path, role, snippet(said, 0, ?, ?, '…', 18) FROM said WHERE said MATCH ? AND role <> 'head' ORDER BY rank", (START, END, match)
@@ -210,12 +269,102 @@ def search(db, query="", agent=None, limit=40):
             r = want.get(path)
             if r and r["snippet"] is None:
                 r["role"], r["snippet"] = role, " ".join(snip.split())
-    return [
-        {"agent": r["agent"], "id": r["id"], "cwd": r["cwd"], "branch": r["branch"], "title": r["title"],
-         "updated": int(r["updated"] * 1000), "role": r["role"], "snippet": r["snippet"],
-         "there": bool(r["cwd"] and os.path.isdir(r["cwd"]))}
-        for r in out
-    ]
+    return [described(r, role=r["role"], snippet=r["snippet"]) for r in out]
+
+
+def session(db, key):
+    """The indexed conversation "<agent>:<id>" names."""
+    agent, _, sid = key.partition(":")
+    return db.execute("SELECT * FROM sessions WHERE agent = ? AND id = ? ORDER BY updated DESC", (agent, sid)).fetchone()
+
+
+def said_in(db, path):
+    return db.execute("SELECT rowid, role, text FROM said WHERE path = ? AND role <> 'head' ORDER BY rowid", (path,)).fetchall()
+
+
+def crop(text, at=0, size=1200):
+    """`size` letters of a long message, from a little before `at`."""
+    start = max(0, at - size // 4) if at > size // 2 else 0
+    part = text[start:start + size]
+    return ("…" if start else "") + part + ("…" if start + size < len(text) else "")
+
+
+def show(db, key, query=""):
+    """What a conversation was about: its first message, the ones with what is
+    searched for, and how it ended. `n` counts messages, so gaps show."""
+    s = session(db, key)
+    if not s:
+        return None
+    said, ts = said_in(db, s["path"]), terms(query)
+    at = {}  # message number -> where the match is
+    if ts:
+        numbers = {r["rowid"]: n for n, r in enumerate(said)}
+        found = db.execute("SELECT rowid FROM said WHERE said MATCH ? AND path = ? AND role <> 'head' ORDER BY rank LIMIT 3", (" OR ".join(map(fts, ts)), s["path"]))
+        look = re.compile("|".join(r"\b" + r"\W+".join(map(re.escape, t["words"])) for t in ts), re.I)
+        for (rowid,) in found.fetchall():
+            n = numbers[rowid]
+            m = look.search(said[n]["text"])
+            at[n] = m.start() if m else 0
+    first = next(n for n, r in enumerate(said) if r["role"] == "user")
+    shown = sorted({first, *at, *range(max(0, len(said) - 3), len(said))})
+    reply = next((r["text"] for r in reversed(said) if r["role"] == "assistant"), None)
+    gone = s["cwd"] and not os.path.isdir(s["cwd"])
+    return described(s, count=len(said), reply=reply, terms=ts, rescue=rescue(db, s["cwd"], s["branch"]) if gone else None,
+                     messages=[{"n": n, "role": said[n]["role"], "text": crop(said[n]["text"], at.get(n, 0))} for n in shown])
+
+
+def rescue(db, cwd, branch):
+    """The repo whose removed worktree `cwd` was, if it can be made again there:
+    its branch still exists and is not checked out somewhere else."""
+    for repo in projects(db):
+        if not branch or os.path.basename(repo) != os.path.basename(os.path.dirname(cwd)) or not os.path.exists(f"{repo}/.git"):
+            continue
+        if not output("git", "-C", repo, "for-each-ref", "--format=x", f"refs/heads/{branch}").strip():
+            continue
+        path = None
+        for line in output("git", "-C", repo, "worktree", "list", "--porcelain").splitlines():
+            if line.startswith("worktree "):
+                path = line[9:]
+            elif line == f"branch refs/heads/{branch}" and os.path.isdir(path):
+                break
+        else:
+            return repo
+    return None
+
+
+def export(db, key, out):
+    """Writes a conversation to a Markdown file, for another agent to read."""
+    s = session(db, key)
+    if not s:
+        return False
+    lines = [f"# {s['title']}", "", f"An earlier {s['agent']} conversation in {s['cwd']}, branch {s['branch'] or 'unknown'}. Tool output is left out."]
+    for r in said_in(db, s["path"]):
+        lines += ["", f"## {'User' if r['role'] == 'user' else 'Agent'}", "", r["text"]]
+    with open(os.open(out, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return True
+
+
+def similar(db, text, project=None, limit=2):
+    """Conversations about what a new message is about: what you asked there has
+    most of its telling words, the rare ones counting most."""
+    every = db.execute("SELECT * FROM sessions").fetchall()
+    rows = {r["path"]: r for r in among(every, project)}
+    telling = {}  # word -> the conversations with it
+    for w in list(dict.fromkeys(w.lower().rstrip("s") for w in words(text) if len(w) > 3))[:24]:
+        found = {r[0] for r in db.execute("SELECT DISTINCT path FROM said WHERE said MATCH ? AND role <> 'assistant'", (f'"{w}"*',))}
+        if found and len(found) <= max(3, len(every) * 0.25):  # else it is everywhere
+            telling[w] = found
+    weight = {w: math.log(1 + len(every) / len(found)) for w, found in telling.items()}
+    total = sum(weight.values())
+    scores = {}
+    for path in rows:
+        shared = [w for w, found in telling.items() if path in found]
+        score = sum(weight[w] for w in shared)
+        if len(shared) >= 2 and score >= total * 0.45:
+            scores[path] = score
+    best = sorted(scores, key=lambda path: (-scores[path], -rows[path]["updated"]))[:limit]
+    return [described(rows[path]) for path in best]
 
 
 def project_of(cwd):
@@ -353,7 +502,8 @@ def model_of(agent, path):
 
 
 def title_of(agent, path):
-    """What a conversation is called now: its title, else the first line you wrote."""
+    """What a conversation is called now, and whether you named it (/rename):
+    your name, else its automatic title, else the first line you wrote."""
     custom = ai = first = None
     with open(path, "rb") as f:
         for line in f:
@@ -379,17 +529,18 @@ def title_of(agent, path):
                     first = one_line(text.splitlines()[0]) if text else None
             if agent == "codex" and first:
                 break  # it keeps no titles
-    return custom or ai or first
+    return custom or ai or first, bool(custom)
 
 
 def models():
-    """The model and the title, by terminal, of the sessions open right now."""
-    models, titles, seen = {}, {}, set()
+    """The model and the title, by terminal, of the sessions open right now,
+    and the terminals whose title you gave with /rename."""
+    models, titles, renamed, seen = {}, {}, [], set()
     for agent, _, terminal, path in open_sessions():
         if path and terminal not in seen:  # the first: later ones are its helpers
             try:
                 model = model_of(agent, path)
-                title = title_of(agent, path)
+                title, yours = title_of(agent, path)
             except OSError:
                 continue
             if agent == "claude" or model:  # a Codex helper has no model
@@ -400,7 +551,9 @@ def models():
                 models[terminal] = model
             if title:
                 titles[terminal] = title
-    return {"models": models, "titles": titles}
+            if yours:
+                renamed.append(terminal)
+    return {"models": models, "titles": titles, "renamed": renamed}
 
 
 def main():
@@ -412,6 +565,15 @@ def main():
     a.add_argument("--live", action="store_true", help="also say which sessions are open")
     a.add_argument("--projects", action="store_true", help="only list the folders worked in")
     a.add_argument("--models", action="store_true", help="only say which model each open session uses, and its title")
+    a.add_argument("--project", help="only this project's conversations: its main folder")
+    a.add_argument("--in", dest="within", help="only from folders with this in their name")
+    a.add_argument("--branch", help="only from branches with this in their name")
+    a.add_argument("--since", type=int, help="only those changed since, in ms")
+    a.add_argument("--until", type=int, help="only those last changed before, in ms")
+    a.add_argument("--show", metavar="AGENT:ID", help="only this conversation, shortened")
+    a.add_argument("--export", metavar="AGENT:ID", help="write this conversation to --out")
+    a.add_argument("--out")
+    a.add_argument("--similar", metavar="TEXT", help="only the conversations about the same thing")
     a.add_argument("--db", default=os.path.join(CACHE, "history.db"))
     a = a.parse_args()
     if a.models:
@@ -422,7 +584,13 @@ def main():
         return json.dump({"projects": projects(db)}, sys.stdout)
     if a.sync:
         sync(db)
-    out = {"sessions": search(db, a.query, a.agent, a.limit)}
+    if a.show:
+        return json.dump(show(db, a.show, a.query), sys.stdout)
+    if a.export:
+        return None if export(db, a.export, a.out) else sys.exit("That conversation is gone.")
+    if a.similar:
+        return json.dump(similar(db, a.similar, a.project), sys.stdout)
+    out = {"sessions": search(db, a.query, a.agent, a.limit, a.project, a.within, a.branch, a.since, a.until)}
     if a.live:
         out["live"] = live()
     json.dump(out, sys.stdout)

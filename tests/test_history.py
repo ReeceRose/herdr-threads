@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -99,6 +100,83 @@ class History(unittest.TestCase):
         self.assertEqual(len(self.find('"quoted" AND(')), 0)
         self.assertEqual(len(self.find('"quoted"*')), 1)
 
+    def test_phrases(self):
+        self.claude("a", ("user", "the login page is broken"))
+        self.claude("b", ("user", "this page needs a login"))
+        ids = lambda q: sorted(r["id"] for r in self.find(q))
+        self.assertEqual(ids("login page"), ["a", "b"])
+        self.assertEqual(ids('"login page"'), ["a"])
+        self.assertEqual(ids('"login pag"'), [])  # quoted: whole words
+        self.assertEqual(ids('"login pag'), ["a", "b"])  # still being typed
+        self.assertEqual(ids('"login page" needs'), [])
+
+    def test_filters(self):
+        rows = {"a": ("/x/app", "main"), "b": ("/x/app-two", "fix-login"), "c": ("/trees/app/fix-login", "fix-login")}
+        for i, (name, (cwd, branch)) in enumerate(rows.items(), 1):
+            os.utime(self.write(f"claude/projects/p/{name}.jsonl", [{"type": "user", "cwd": cwd, "gitBranch": branch, "message": {"content": "hi"}}]), (i, i))
+        ids = lambda **kw: sorted(r["id"] for r in self.find("", **kw))
+        self.assertEqual(ids(project="/x/app"), ["a", "c"])  # and its worktrees, but not app-two
+        self.assertEqual(ids(within="two"), ["b"])
+        self.assertEqual(ids(branch="LOGIN"), ["b", "c"])
+        self.assertEqual(ids(since=2000), ["b", "c"])
+        self.assertEqual(ids(since=2000, until=3000), ["b"])
+
+    def test_inside(self):
+        repo, tree, other = f"{self.dir}/app", f"{self.dir}/trees/app/fix", f"{self.dir}/old/app"
+        for d in (f"{repo}/.git", f"{tree}/packages/api", f"{other}/.git", f"{other}/server"):
+            os.makedirs(d)
+        self.write("trees/app/fix/.git", [])
+        with open(f"{tree}/.git", "w") as f:
+            f.write(f"gitdir: {repo}/.git/worktrees/fix\n")
+        for cwd in (repo, f"{repo}/x", tree, f"{tree}/packages/api", f"{self.dir}/trees/app/gone/packages/api"):
+            self.assertTrue(h.inside(cwd, repo), cwd)
+        for cwd in (None, f"{self.dir}/app-two", f"{other}/server", f"{other}/gone", "/elsewhere"):
+            self.assertFalse(h.inside(cwd, repo), cwd)
+
+    def test_show_and_export(self):
+        long = "x " * 2000 + "needle here"
+        self.claude("a", ("user", "start"), ("assistant", "one"), ("user", long), ("assistant", "two"), ("user", "three"), ("assistant", "four"), ("assistant", "end"))
+        self.find("")
+        s = h.show(self.db, "claude:a", "needle")
+        self.assertEqual([m["n"] for m in s["messages"]], [0, 2, 4, 5, 6])
+        self.assertIn("needle here", s["messages"][1]["text"])
+        self.assertLess(len(s["messages"][1]["text"]), 1300)
+        self.assertEqual((s["reply"], s["count"]), ("end", 7))
+        self.assertEqual([m["n"] for m in h.show(self.db, "claude:a")["messages"]], [0, 4, 5, 6])
+        self.assertIsNone(h.show(self.db, "claude:nope"))
+        out = f"{self.dir}/out.md"
+        self.assertTrue(h.export(self.db, "claude:a", out))
+        with open(out) as f:
+            text = f.read()
+        self.assertIn("## User\n\nstart", text)
+        self.assertIn("needle here", text)
+        self.assertFalse(h.export(self.db, "claude:nope", out))
+
+    def test_rescue(self):
+        repo, tree = os.path.realpath(self.dir) + "/app", os.path.realpath(self.dir) + "/trees/app/fix"
+        git = lambda *a: subprocess.run(["git", "-C", repo, "-c", "user.name=x", "-c", "user.email=x@x", *a], check=True, capture_output=True)
+        os.makedirs(repo)
+        git("init", "-b", "main"); git("commit", "--allow-empty", "-m", "x"); git("branch", "fix")
+        for name, cwd in (("a", repo), ("b", tree)):
+            self.write(f"claude/projects/p/{name}.jsonl", [{"type": "user", "cwd": cwd, "gitBranch": "fix", "message": {"content": "hi"}}])
+        self.find("")
+        self.assertEqual(h.show(self.db, "claude:b")["rescue"], repo)
+        self.assertIsNone(h.show(self.db, "claude:a")["rescue"])  # not gone
+        git("worktree", "add", f"{self.dir}/other", "fix")
+        self.assertIsNone(h.rescue(self.db, tree, "fix"))  # in use elsewhere
+        self.assertIsNone(h.rescue(self.db, tree, "deleted"))
+
+    def test_similar(self):
+        self.claude("a", ("user", "the login cookie expires after refresh"))
+        for i in range(8):
+            self.claude(f"n{i}", ("user", f"please update something about topic{i}"))
+        self.find("")
+        ids = lambda text, **kw: [r["id"] for r in h.similar(self.db, text, **kw)]
+        self.assertEqual(ids("why does my login cookie expires early"), ["a"])
+        self.assertEqual(ids("login"), [])  # too little to go on
+        self.assertEqual(ids("please update something about"), [])  # everywhere
+        self.assertEqual(ids("the login cookie expires after refresh", project="/elsewhere/app"), [])
+
     def test_live_codex_from_proc(self):
         os.makedirs(f"{self.dir}/proc/42/fd")
         os.symlink(f"/x/rollout-2026-01-01-{SID}.jsonl", f"{self.dir}/proc/42/fd/7")
@@ -122,15 +200,15 @@ class History(unittest.TestCase):
     def test_titles(self):
         title = lambda kind, key, text: {"type": kind, key: text}
         clear = ("user", "<command-name>/clear</command-name>")
-        self.assertIsNone(h.title_of("claude", self.claude("a", clear)))
+        self.assertIsNone(h.title_of("claude", self.claude("a", clear))[0])
         said = [clear, ("user", "review my diff\nand commit"), ("user", "later")]
-        self.assertEqual(h.title_of("claude", self.claude("a", *said)), "review my diff")
+        self.assertEqual(h.title_of("claude", self.claude("a", *said)), ("review my diff", False))
         ai = [title("ai-title", "aiTitle", "Old"), title("ai-title", "aiTitle", "Diff review")]
-        self.assertEqual(h.title_of("claude", self.claude("a", *said, extra=ai)), "Diff review")
+        self.assertEqual(h.title_of("claude", self.claude("a", *said, extra=ai)), ("Diff review", False))
         named = [title("custom-title", "customTitle", "Mine"), *ai]
-        self.assertEqual(h.title_of("claude", self.claude("a", *said, extra=named)), "Mine")
+        self.assertEqual(h.title_of("claude", self.claude("a", *said, extra=named)), ("Mine", True))
         item = lambda text: {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}}
-        self.assertEqual(h.title_of("codex", self.codex(item("<environment_context>x"), item("fix it"), item("more"))), "fix it")
+        self.assertEqual(h.title_of("codex", self.codex(item("<environment_context>x"), item("fix it"), item("more"))), ("fix it", False))
 
 
 if __name__ == "__main__":

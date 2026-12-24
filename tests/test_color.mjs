@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-const src = readFileSync(new URL("../mods/mt-colors/color.js", import.meta.url), "utf8");
+const src = readFileSync(new URL("../shared/color.js", import.meta.url), "utf8");
 const { hsv, hex, mix, contrast, readable } = await import(`data:text/javascript,${encodeURIComponent(src)}`);
 
 for (const c of ["#000000", "#ffffff", "#ff0000", "#00ff00", "#0000ff", "#fb923c", "#60a5fa", "#09090b", "#123456", "#fedcba", "#c084fc"]) assert.equal(hex(hsv(c)), c);

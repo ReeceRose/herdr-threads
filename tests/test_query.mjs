@@ -1,0 +1,23 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+const src = readFileSync(new URL("../mods/mt-search/query.js", import.meta.url), "utf8");
+const { parse, when, parts, marks } = await import(`data:text/javascript,${encodeURIComponent(src)}`);
+const now = new Date(2026, 5, 15, 13, 30).getTime();
+const day = 86400e3;
+const go = (q) => Object.fromEntries(Object.entries(parse(q, ["claude", "codex"], now)).filter(([k, v]) => k === "text" || v !== null));
+assert.deepEqual(go("login  bug"), { text: "login bug" });
+assert.deepEqual(go('in:herdr login branch:fix "exact words"'), { text: 'login "exact words"', within: "herdr", branch: "fix" });
+assert.deepEqual(go('in:"My App" in:other'), { text: "", within: "other" });
+assert.deepEqual(go("agent:cod x"), { text: "x", agent: "codex" });
+assert.deepEqual(go("agent:gemini since:whenever in:"), { text: "agent:gemini since:whenever in:" });
+assert.deepEqual(go("since:3d before:today"), { text: "", since: now - 3 * day, until: new Date(2026, 5, 15).getTime() });
+assert.deepEqual(go("main:foo plugin:bar"), { text: "main:foo plugin:bar" }); // "in:" only on its own
+assert.equal(when("2026-01-31", now), new Date(2026, 0, 31).getTime());
+assert.equal(when("toString", now), null);
+assert.deepEqual(parts('Login "Exact words" x'), ["login", "exact words", "x"]);
+const w = (whole, ...words) => ({ whole, words });
+assert.deepEqual(marks("Log in, login page", [w(false, "log")]), [[0, 3], [8, 13]]);
+assert.deepEqual(marks("the login-page, login pages", [w(true, "login", "page")]), [[4, 14]]);
+assert.deepEqual(marks("a+b", [w(true, "a", "b")]), [[0, 3]]);
+assert.deepEqual(marks("x", []), []);
+console.log("ok");

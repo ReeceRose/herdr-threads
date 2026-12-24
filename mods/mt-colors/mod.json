@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Colors", "overlay": { "kind": "window", "frame": "none", "width": 500 }, "palette": [{ "title": "Colors", "command": "mod.open", "args": { "name": "mt-colors" }, "words": "theme accent color wheel customize" }] }
+{ "place": "none", "title": "Colours", "overlay": { "kind": "window", "frame": "none", "width": 500 }, "palette": [{ "title": "Colours", "command": "mod.open", "args": { "name": "mt-colors" }, "words": "colors theme accent colour color wheel customize" }] }
