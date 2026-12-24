@@ -2,6 +2,8 @@
 
 All your Claude Code and Codex threads in one place, for the [Herdr](https://herdr.dev) app.
 
+![The sidebar lists threads that need you, are done or are working, beside the open one](docs/threads.png)
+
 - **Inbox**: see what's working, done or waiting for you, and which model each thread uses. Threads that need you come first. Settle a thread to put it away while it keeps running; open it to bring it back.
 - **Titles**: a thread is called what its conversation is about, and follows it when you `/clear` and start on something else. Rename it yourself and your name stays, unless you `/rename` the conversation later.
 - **New thread**: pick a project, agent, effort level and worktree, then say what you want done. Stay in the window to start several. Paste or drop in images to attach them. More below.
@@ -10,6 +12,8 @@ All your Claude Code and Codex threads in one place, for the [Herdr](https://her
 - **Search**: find any past conversation by what was said, read it beside the list, and resume it. More below.
 - **Threads settings**: the sliders at the bottom of the sidebar. Turn the Settled and Working shelves on or off, turn on pinned threads, choose how much is animated, and change the look. With settled threads off, Settle becomes Close, which ends the thread and its terminals.
 - **Colours**: in Threads settings, choose a preset, or **Customize** to make your own with a colour wheel. Trying a preset keeps your own colours under **Custom**.
+
+![Threads settings](docs/settings.png)
 
 ## Install
 
@@ -39,6 +43,8 @@ In Search, use them with `Enter` to continue a copy, `N` to use the conversation
 
 ## New thread
 
+![New thread, with a message, a past conversation added and a similar one suggested](docs/new-thread.png)
+
 - **`@`** adds a past conversation for the agent to read first.
 - **`#`** adds an issue or pull request, with [`gh`](https://cli.github.com). A pull request's worktree has its branch checked out.
 - **`/`** at the start puts in a saved prompt. The button beside it also saves the message you wrote, with its agent, model and worktree.
@@ -47,6 +53,8 @@ In Search, use them with `Enter` to continue a copy, `N` to use the conversation
 - Each project brings back the agent, model and worktree you last used there.
 
 ## Search
+
+![Search results for a word, with the picked conversation beside them](docs/search.png)
 
 Type words, or `"exact words"` in quotes. Narrow it with `in:folder`, `branch:name`, `agent:codex`, `since:3d` (or `today`, `yesterday`, `week`, `month`, `2026-01-31`) and `before:`. The last row starts a new thread with what you typed. If a conversation's worktree was removed but its branch is still there, Search can make the worktree again.
 
