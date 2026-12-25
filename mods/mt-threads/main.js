@@ -403,11 +403,11 @@ export default class Threads extends View {
   lookup(cx) {
     if (this.asking || !this.queue.size || win()?.visible === false) return;
     this.asking = true;
-    const all = [...this.queue];
-    this.queue.clear();
     cx.spawn(async (cx) => {
-      for (const [key, cwd] of all) {
+      // Each stays queued until it's answered: a render meanwhile would add it again.
+      for (const [key, cwd] of this.queue) {
         await this.learn(key, cwd);
+        this.queue.delete(key);
         cx.notify();
       }
       this.asking = false;
