@@ -8,7 +8,7 @@ All your Claude Code and Codex threads in one place, for the [Herdr](https://her
 - **Titles**: a thread is called what its conversation is about, and follows it when you `/clear` and start on something else. Rename it yourself and your name stays, unless you `/rename` the conversation later.
 - **After a reboot**: threads keep the time they were last active, latest first. The ones whose agent was cut off wait under **Interrupted**: hover one and choose **Resume** to go on in the same terminal, or **Resume all**. Threads on other machines have no Resume.
 - **New thread**: pick a project, agent, effort level and worktree, then say what you want done. Stay in the window to start several. Paste or drop in images to attach them. More below.
-- **Subagents**: a thread whose agent started others shows how many are at work. Click the count to list them, and one to see what it does beside the thread, or its terminal if it has one. One that needs you always shows. **Open subagents by themselves** in Threads settings opens Claude Code's as they start.
+- **Subagents**: a thread whose agent started others shows how many are at work. Click the count to list them, and one to see what it does beside the thread, or its terminal if it has one. One that needs you always shows. **Open subagents by themselves** in Threads settings opens Claude Code's as they start. An agent started with `hc run --outlive-parent` is a thread of its own, not a subagent, and gets its own tab.
 - **New terminal**: the prompt icon opens a plain terminal beside the thread you're on.
 - **Filter**: with two or more projects open, show the threads of just one.
 - **Search**: find any past conversation by what was said, read it beside the list, and resume it. More below.

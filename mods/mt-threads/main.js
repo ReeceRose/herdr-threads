@@ -33,6 +33,8 @@
 // and resumes it. The options are set in mt-settings.
 // An agent with subagents shows how many are at work; click that to list them,
 // and one to open it. Those inside Claude Code are read by history.py too.
+// One started to outlive it (`hc run --outlive-parent`) is no subagent but a
+// thread of its own, and gets a tab.
 // Herdr brings terminals back after a reboot, as shells. What ran in them and
 // when is kept here (last.js), so those threads keep their times and wait on
 // the interrupted shelf, where Resume opens the conversation in the same terminal.
@@ -46,7 +48,7 @@ import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed, enable
 import { modelName } from "./model.js";
 import { changes } from "./motion.js";
 import { renames } from "./titles.js";
-import { helperState } from "./helpers.js";
+import { helperState, ownThreads } from "./helpers.js";
 import { remember, quits, cutOff, line as shellLine } from "./last.js";
 import { AGENTS } from "./past.js";
 import { shortcut } from "./keys.js";
@@ -155,6 +157,11 @@ export default class Threads extends View {
       if (seconds || ++this.ticks % 30 === 0) cx.notify();
     });
     cx.timer.every(1500, (cx) => this.lookup(cx));
+    this.given = new Set(); // agents that were given a tab: ownThreads() in helpers.js
+    try {
+      this.given = new Set(JSON.parse(localStorage.getItem("given") ?? "[]"));
+    } catch {}
+    cx.timer.every(1500, (cx) => this.giveTabs(cx));
     this.findModels(cx);
     cx.timer.every(MODELS_EVERY, (cx) => this.findModels(cx));
   }
@@ -826,6 +833,19 @@ export default class Threads extends View {
       .child(this.square(t, pj))
       .child(div().flex_1().min_w(0).truncate().child(`Only ${pj.name}`))
       .child(svg(I("x")).size(13).flex_none());
+  }
+
+  // A tab for each agent that is a thread of its own. The label makes Herdr add
+  // one, without going there. Once each: one you send back stays a subagent.
+  giveTabs(cx) {
+    const space = new Map(spaces().flatMap((w) => w.tabs.map((c) => [c.id, w.id])));
+    const tabs = new Map(panes().filter((p) => p.terminal && space.has(p.tab)).map((p) => [p.terminal, space.get(p.tab)]));
+    const fresh = ownThreads(terminals(), tabs).filter((x) => !this.given.has(x.key));
+    if (!fresh.length) return;
+    const live = new Set(terminals().map((x) => `${x.address}:${x.created_ms}`));
+    this.given = new Set([...this.given].filter((k) => live.has(k)).concat(fresh.map((x) => x.key)));
+    localStorage.setItem("given", JSON.stringify([...this.given]));
+    for (const x of fresh) cx.spawn(async () => void (await exec("hc", ["label", x.address, `herdr.space=${x.space}`], { timeout: 30e3 }).catch(() => {})));
   }
 
   // What a thread's agent has working for it: the terminals it started with
