@@ -363,7 +363,7 @@ export default class NewThread extends View {
     const folder = repo?.top ?? space.folder;
     return {
       key: JSON.stringify([space.machine ?? null, repo?.main ?? folder]),
-      name: base(repo?.main) || space.name,
+      name: base(repo?.top) || space.name, // a worktree's own name, not its repo's
       folder,
       main: repo?.main ?? null,
       machine: space.machine ?? null,
@@ -385,7 +385,8 @@ export default class NewThread extends View {
     }
   }
 
-  // One entry a repo: the shown space's checkout, else its main one's.
+  // One entry a repo: the shown space's checkout, else the one used last time,
+  // else its main one's.
   async findProjects(cx) {
     const first = this.project;
     const list = [...spaces()].sort((a, b) => b.active - a.active);
@@ -401,7 +402,8 @@ export default class NewThread extends View {
     });
     // Last time's project may have no open space, or be gone from the disk.
     const last = this.last;
-    if (last && !found.has(last.key) && (await this.exists(last))) found.set(last.key, last);
+    const have = last && found.get(last.key);
+    if (last && !have?.shown && have?.folder !== last.folder && (await this.exists(last))) found.set(last.key, last);
     this.projects = [...found.values()];
     // The same project, now with its repo, unless another was picked meanwhile.
     if (this.project === first) {
@@ -413,7 +415,7 @@ export default class NewThread extends View {
       const r = await exec("python3", ["-I", `${appHome()}/mods/mt-search/history.py`, "--projects"], { timeout: 60e3 });
       if (r.code !== 0) return;
       const past = JSON.parse(r.stdout).projects.map((folder) => this.entry({ folder, name: base(folder), machine: null }, null));
-      this.projects = [...this.projects, ...past.filter((p) => !found.has(p.key))];
+      this.projects = [...this.projects, ...past.filter((p) => !this.projects.some((x) => !x.machine && x.folder === p.folder))];
       if (!this.project) {
         this.project = this.projects[0] ?? null;
         this.picked(cx);
@@ -617,8 +619,11 @@ export default class NewThread extends View {
 
   async use(folder, cx) {
     const p = this.entry({ folder, name: base(folder), machine: null }, await repoOf(folder, null));
-    this.project = this.projects.find((x) => x.key === p.key) ?? p;
-    if (!this.projects.includes(this.project)) this.projects = [this.project, ...this.projects];
+    p.space = spaces().find((s) => s.folder === p.folder && !s.machine)?.id ?? null;
+    // This very checkout: another one of its repo makes way for it.
+    const same = this.projects.find((x) => !x.machine && x.folder === p.folder && x.key === p.key);
+    this.project = same ?? p;
+    if (!same) this.projects = [p, ...this.projects.filter((x) => x.key !== p.key && (x.machine || x.folder !== p.folder))];
     this.error = "";
     this.remember();
     this.picked(cx);
@@ -642,8 +647,8 @@ export default class NewThread extends View {
     const q = this.filter.value().trim().toLowerCase();
     let all = [];
     if (this.open === "project") {
-      all = this.projects.map((p) => ({ key: p.key, label: p.name, note: [p.machine, tilde(p.folder)].filter(Boolean).join(" · "), icon: I("folder"), tint: true, on: p.key === this.project?.key, p }));
-      const have = new Set(this.projects.filter((p) => !p.machine).flatMap((p) => [p.folder, p.main]));
+      all = this.projects.map((p) => ({ key: JSON.stringify([p.machine, p.folder]), label: p.name, note: [p.machine, tilde(p.folder)].filter(Boolean).join(" · "), icon: I("folder"), tint: true, on: p.folder === this.project?.folder && p.machine === this.project.machine, p }));
+      const have = new Set(this.projects.filter((p) => !p.machine).map((p) => p.folder));
       const found = match(typed, this.near(), home(), this.listing).filter((f) => !have.has(f));
       all.push(...found.map((f) => ({ key: f, label: base(f) || f, note: tilde(f), icon: I("folder"), tint: true, folder: f, always: true })));
       // A path typed out is what Enter takes.

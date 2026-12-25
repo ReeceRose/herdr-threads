@@ -6,7 +6,7 @@ const SECTIONS = [
   ["Threads", ["settled", "working", "pinned", "compact", "follow_subagents", "ask_worktree"]],
   ["Search and New thread", ["search_preview", "new_triggers", "new_similar", "new_memory"]],
   ["Look", ["corners", "motion", "band"]],
-  ["Diff", ["diff_notes"]],
+  ["Pull requests and diffs", ["pr_status", "pr_merged", "diff_notes"]],
 ];
 const REST = "Look";
 

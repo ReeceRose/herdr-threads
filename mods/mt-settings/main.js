@@ -92,15 +92,16 @@ export default class Settings extends View {
     const tile = (x) => {
       const on = x.name === (preset?.name ?? "Custom");
       return v_flex()
-        .w("25%")
-        .p(3)
+        .flex_1() // one row, to keep the panel low
+        .min_w(0)
+        .p(1)
         .child(
           own(v_flex().id(`mst-c-${x.name}`))
-            .p(4)
-            .gap(5)
+            .p(3)
+            .gap(4)
             .items_center()
             .rounded(R(9))
-            .text_size(12)
+            .text_size(11)
             .cursor_pointer()
             .text_color(on ? t.foreground : t.muted)
             .when(on, (el) => el.bg(t.selected))
@@ -111,9 +112,9 @@ export default class Settings extends View {
               this.color(colors, cx);
             })
             .child(
-              h_flex().w_full().h(30).px(9).gap(5).items_center().rounded(R(6)).border(1).border_color(t.input).bg(x.background)
+              h_flex().w_full().h(28).px(7).gap(4).items_center().rounded(R(6)).border(1).border_color(t.input).bg(x.background)
                 .child(div().flex_1().h(4).rounded(2).bg(x.foreground))
-                .child(div().size(9).flex_none().rounded(5).bg(x.accent)),
+                .child(div().size(8).flex_none().rounded(4).bg(x.accent)),
             )
             .child(x.name),
         );
@@ -130,7 +131,7 @@ export default class Settings extends View {
           .child(div().flex_1().text_size(12).text_color(t.dim).child("Colours"))
           .child(this.button(t, "mst-colors", "Customize…", () => run("mod.open", { name: "mt-colors" }))),
       )
-      .child(h_flex().flex_wrap().px(9).pt(4).children(tiles.map(tile)));
+      .child(h_flex().px(11).pt(4).children(tiles.map(tile)));
   }
 
   toggle(t, key, on) {
@@ -175,14 +176,14 @@ export default class Settings extends View {
   row(t, title, about, control) {
     return h_flex()
       .px(16)
-      .py(10)
+      .py(5)
       .gap(20)
       .items_center()
       .child(
         v_flex()
           .flex_1()
           .min_w(0)
-          .gap(2)
+          .gap(1)
           .child(div().child(title))
           .when(Boolean(about), (el) => el.child(div().text_size(12).line_height("17px").text_color(t.muted).child(about))),
       )
@@ -191,9 +192,9 @@ export default class Settings extends View {
 
   group(t, title, rows, now, line) {
     return v_flex()
-      .py(6)
+      .py(5)
       .when(line, (el) => el.border_t(1).border_color(t.border))
-      .child(div().px(16).pt(6).pb(2).text_size(12).text_color(t.dim).child(title))
+      .child(div().px(16).pt(4).pb(2).text_size(12).text_color(t.dim).child(title))
       .children(
         rows.map(([key, option]) => {
           const value = now[key] ?? option.default;

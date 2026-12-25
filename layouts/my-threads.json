@@ -54,7 +54,7 @@
     "working": {
       "kind": "switch",
       "label": "Working shelf",
-      "description": "Threads whose agent is busy wait on a shelf of their own, below the ones that are your turn.",
+      "description": "Busy threads wait on a shelf below the ones that are your turn.",
       "default": true
     },
     "pinned": {
@@ -66,13 +66,13 @@
     "compact": {
       "kind": "switch",
       "label": "Compact threads",
-      "description": "One line per thread, without its project's name, branch and model.",
+      "description": "One line per thread: no project name, branch or model.",
       "default": false
     },
     "follow_subagents": {
       "kind": "switch",
       "label": "Open subagents by themselves",
-      "description": "When Claude Code starts a subagent in the thread you're on, what it does shows beside it.",
+      "description": "Claude Code's subagents show beside the thread you're on.",
       "default": false
     },
     "ask_worktree": {
@@ -129,19 +129,31 @@
     "new_similar": {
       "kind": "switch",
       "label": "Suggest similar conversations",
-      "description": "While you write a new thread, show past ones about the same thing.",
+      "description": "Show past ones on the same subject as you write a new thread.",
       "default": true
     },
     "new_memory": {
       "kind": "switch",
       "label": "Remember choices per project",
-      "description": "A project brings back the agent, model and worktree it was last started with.",
+      "description": "A project brings back the agent, model and worktree used last.",
+      "default": true
+    },
+    "pr_status": {
+      "kind": "switch",
+      "label": "Pull request status",
+      "description": "Show failing checks, conflicts and reviews on a thread.",
+      "default": true
+    },
+    "pr_merged": {
+      "kind": "switch",
+      "label": "Offer to settle merged threads",
+      "description": "Once its pull request merges. Asks before deleting a worktree.",
       "default": true
     },
     "diff_notes": {
       "kind": "switch",
       "label": "Notes on diffs",
-      "description": "Click a line in the Diff panel to write a note. One button sends them all to the thread's agent.",
+      "description": "Click a line in the Diff panel, then send all notes at once.",
       "default": true
     }
   },

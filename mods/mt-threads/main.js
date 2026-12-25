@@ -17,8 +17,13 @@
 // ones that need you stand out. Hover a row to snooze, pin or settle it;
 // right-click for the tab menu. Search opens mt-search; the filter (there
 // once you have two projects) narrows the list to one, named under Search until
-// you clear it; the prompt opens a plain terminal, the pen a new thread. A branch with a pull request shows its number and state (from
-// `gh`, refreshed every few minutes); click it to open. Pins and snoozes
+// you clear it; the prompt opens a plain terminal, the pen a new thread. A branch with a pull request shows its number and the one
+// thing that matters most about it (pr.js, from `gh`, asked more often while
+// checks run); click it for the rest, and to send what's wrong to the thread's
+// agent (fix.js; nothing is sent without a click). With the option "pr_status"
+// off it shows only open, merged or closed, and a click opens it. Once it is
+// merged, a line under the thread offers to settle it (the option "pr_merged"),
+// once per pull request, kept in shared "mt.prs". Pins and snoozes
 // are this layout's own (shared "mt.pins", "mt.snoozed"); a snoozed thread
 // wakes on time or when its agent needs you. Settling puts the thread on the
 // settled shelf, still running: opening it, or its agent needing you, brings it
@@ -37,7 +42,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Popover } from "gpui-base";
 import { spaces, panes, agents, terminals, run, shared, setShared, openOverlay, notify, exec, appHome, layoutOptions, keys, home, window as win } from "herdr";
-import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed, enabled, inUse } from "./ui.js";
+import { C, R, paint, compact, spaceColor, threadName, nameOf, autoNamed, enabled, inUse, forget, gone } from "./ui.js";
 import { modelName } from "./model.js";
 import { changes } from "./motion.js";
 import { renames } from "./titles.js";
@@ -45,13 +50,31 @@ import { helperState } from "./helpers.js";
 import { remember, quits, cutOff, line as shellLine } from "./last.js";
 import { AGENTS } from "./past.js";
 import { shortcut } from "./keys.js";
+import { ask, learn, pause, pending, signal, details } from "./pr.js";
+import { failures, reviews, composeFailing, composeReview, composeConflicts } from "./fix.js";
+import { send } from "./send.js";
 
 const PR = {
   OPEN: { icon: "git-pull-request", color: "add" },
   MERGED: { icon: "git-merge", color: "merged" },
   CLOSED: { icon: "git-pull-request-closed", color: "del" },
 };
-const PR_EVERY = 180e3;
+// What a pull request's badge shows instead while something matters, by signal().
+const SIGNAL = {
+  conflicts: { icon: "git-merge-conflict", color: "del" },
+  failing: { icon: "circle-x", color: "del" },
+  changes: { icon: "message-square-warning", color: "mod" },
+  running: { icon: "circle-dashed", color: "mod" },
+  ready: { icon: "circle-check", color: "add" },
+};
+// The button for each, and what is said while it works.
+const FIX = {
+  failing: { label: "Fix CI", busy: "Reading the logs…", over: "The checks aren't failing any more." },
+  conflicts: { label: "Resolve conflicts", busy: "Checking…", over: "The conflicts are gone." },
+  changes: { label: "Send review", busy: "Reading the review…", over: "No changes are requested any more." },
+};
+const PR_AGAIN = 20e3; // between two questions about one branch, whatever happens
+const PR_KEEP = 90 * 86400e3; // what was answered about a pull request
 const MODELS_EVERY = 3e3;
 const RESUMING = 20e3; // for the agent to show up, before Resume is offered again
 const FRESH = 50; // long enough for a changed row's first frame to be drawn
@@ -107,9 +130,11 @@ export default class Threads extends View {
     this.picking = false;
     this.repos = {}; // folder -> { key, name } | null
 
-    this.prs = {}; // "folder|branch" -> { number, state, url } | null
-    this.asked = {}; // "folder|branch" -> when
-    this.queue = [];
+    this.prs = {}; // a repo's branch -> what is known of its pull request: learn() in pr.js
+    this.queue = new Map(); // the same -> a folder to ask in
+    this.looking = null; // the thread whose pull request's details show
+    this.telling = {}; // thread -> which of FIX is on its way to its agent
+    this.said = {}; // thread -> how that went: { kind, head, text, bad }
     this.seen = {}; // tab -> its row at the last render
     this.fresh = {}; // tab -> what just changed, for the first frame of its animation
     this.models = {}; // terminal -> its agent's model
@@ -281,19 +306,15 @@ export default class Threads extends View {
   settle(w, c, cx) {
     if (layoutOptions().settled === false) return this.end(w, c, cx);
     run("tab.settle", { id: c.id });
-    this.forget(c.id);
-  }
-
-  // Its pin and snooze.
-  forget(id) {
-    if ((shared("mt.pins") ?? []).includes(id)) this.togglePin(id);
-    if (this.snoozed()[id]) this.snooze(id, null);
+    this.answered(c);
+    forget(c.id);
   }
 
   // Closes the thread: the tab goes and its terminals end. An agent
   // in the middle of something is only stopped on a second click. A linked
   // worktree's last thread leaves the worktree, and asks whether to keep it
-  // (mt-worktree), or only says so with the option "ask_worktree" off.
+  // (mt-worktree), or only says so with the option "ask_worktree" off. One
+  // that is deleted already leaves nothing to ask or say.
   end(w, c, cx) {
     if ((c.status === "working" || c.status === "blocked") && this.stopping !== c.id) {
       this.stopping = c.id;
@@ -303,11 +324,18 @@ export default class Threads extends View {
     const repo = this.repos[JSON.stringify([w.machine ?? null, w.folder])];
     const last = repo?.linked && !inUse([w.folder, repo.top], w.machine, c.id);
     const terminals = panes().filter((p) => p.tab === c.id && p.terminal).map((p) => p.terminal);
+    const pr = this.known(c);
     run("tab.close", { id: c.id, confirmed: true });
-    this.forget(c.id);
+    this.answered(c);
+    forget(c.id);
     if (!last) return;
-    if (enabled("ask_worktree")) openOverlay({ mod: "mt-worktree", kind: "dialog", modal: true, frame: "none", width: 440, props: { folder: w.folder, machine: w.machine, tab: c.id, terminals } });
-    else this.remind(w, cx);
+    const folder = repo.top || w.folder;
+    const { machine } = w;
+    cx.spawn(async (cx) => {
+      if (await gone(folder, machine)) return;
+      if (enabled("ask_worktree")) openOverlay({ mod: "mt-worktree", kind: "dialog", modal: true, frame: "none", width: 440, props: { folder, machine, tab: c.id, terminals, head: pr?.state === "MERGED" ? pr.head : null } });
+      else this.remind({ folder, machine }, cx);
+    });
   }
 
   // The worktree is still on disk, its space gone with the last tab: a
@@ -345,52 +373,311 @@ export default class Threads extends View {
     setShared("mt.snoozed", all);
   }
 
-  // The pull request of a branch, asked of `gh` at most every few minutes.
-  pr(cwd, branch, on) {
-    if (!cwd || !branch || DEFAULT_BRANCHES.includes(branch)) return null;
-    const key = JSON.stringify([on ?? null, cwd, branch]);
-    if (!(Date.now() - (this.asked[key] ?? 0) < PR_EVERY) && !this.queue.includes(key)) this.queue.push(key);
-    return this.prs[key] ?? null;
+  // A thread's branch, as the key its pull request is kept under: threads on
+  // the same branch of a repo share one answer. Null: none to ask about.
+  branch(c, all = panes()) {
+    const lead = this.lead(c, all);
+    if (!lead?.cwd || !lead.branch || DEFAULT_BRANCHES.includes(lead.branch)) return null;
+    const on = spaces().find((w) => w.tabs.some((x) => x.id === c.id))?.machine ?? null;
+    const repo = this.repos[JSON.stringify([on, lead.cwd])];
+    return repo ? { key: JSON.stringify([on, repo.key, lead.branch]), cwd: lead.cwd, repo, on } : null;
+  }
+
+  known(c, all) {
+    return this.prs[this.branch(c, all)?.key]?.pr ?? null;
+  }
+
+  // A thread's pull request, asked about again when it's time: sooner while
+  // something is pending, and once when its agent stops, which may have pushed.
+  pr(c, all) {
+    const at = this.branch(c, all);
+    if (!at) return null;
+    const had = this.prs[at.key];
+    const ago = Date.now() - (had?.at ?? 0);
+    const others = () => Object.values(this.prs).filter((x) => pending(x) && Date.now() - x.at < 600e3).length;
+    const stopped = c.status !== "working" && (c.changed_at ?? 0) > (had?.at ?? 0);
+    if (!had || (ago > PR_AGAIN && stopped) || ago > pause(had, others())) this.queue.set(at.key, at.cwd);
+    return had?.pr ?? null;
   }
 
   lookup(cx) {
-    if (this.looking || !this.queue.length) return;
-    this.looking = true;
-    const keys = this.queue.splice(0);
+    if (this.asking || !this.queue.size || win()?.visible === false) return;
+    this.asking = true;
+    const all = [...this.queue];
+    this.queue.clear();
     cx.spawn(async (cx) => {
-      for (const key of keys) {
-        const [on, cwd, branch] = JSON.parse(key);
-        this.asked[key] = Date.now();
-        const r = await exec("gh", ["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", "number,state,url"], { cwd, on }).catch(() => ({ code: 1 }));
-        let found = null;
-        try {
-          found = r.code === 0 ? (JSON.parse(r.stdout)[0] ?? null) : null;
-        } catch {}
-        this.prs[key] = found;
+      for (const [key, cwd] of all) {
+        await this.learn(key, cwd);
+        cx.notify();
       }
-      this.looking = false;
+      this.asking = false;
+    });
+  }
+
+  async learn(key, cwd) {
+    const [on, , branch] = JSON.parse(key);
+    const answer = await ask(exec, branch, { cwd, on });
+    this.prs[key] = learn(this.prs[key], answer, Date.now());
+    const pr = answer.pr;
+    if (pr?.state === "OPEN" && !(shared("mt.prs") ?? {})[pr.url]) this.note(pr.url, { seen: Date.now() });
+    return answer;
+  }
+
+  // What is remembered of a pull request: that it was open here, and that its
+  // offer to settle was answered.
+  note(url, what) {
+    const kept = Object.entries(shared("mt.prs") ?? {}).filter(([, x]) => Date.now() - Math.max(x.seen ?? 0, x.answered ?? 0) < PR_KEEP);
+    const all = Object.fromEntries(kept);
+    setShared("mt.prs", { ...all, [url]: { ...all[url], ...what } });
+  }
+
+  answered(c) {
+    const pr = this.known(c);
+    if (pr?.state === "MERGED") this.note(pr.url, { answered: Date.now() });
+  }
+
+  // The threads to offer to settle: thread -> its pull request and, if it is
+  // the only one in a worktree, that. One per pull request, not answered yet,
+  // and none while an agent on that branch is at work. One merged before the
+  // thread was opened, and never seen open, is an old one of the same name.
+  offers(every, all) {
+    const out = {};
+    if (!enabled("pr_merged")) return out;
+    const opened = new Map(terminals().map((x) => [x.address, x.created_ms]));
+    const kept = shared("mt.prs") ?? {};
+    const found = {};
+    for (const { w, c } of every) {
+      if (c.settled) continue;
+      const at = this.branch(c, all);
+      const pr = this.prs[at?.key]?.pr;
+      if (pr?.state !== "MERGED" || kept[pr.url]?.answered) continue;
+      (found[pr.url] ??= []).push({ w, c, at, pr });
+    }
+    for (const list of Object.values(found)) {
+      if (list.some(({ c }) => c.status === "working" || c.status === "blocked")) continue;
+      const one = list.find(({ c, pr }) => {
+        if (this.asleep(c)) return false;
+        const since = Math.min(...all.filter((p) => p.tab === c.id).map((p) => opened.get(p.terminal) || Infinity));
+        return kept[pr.url]?.seen || (pr.mergedAt ?? 0) > since;
+      });
+      if (!one) continue;
+      const { w, c, at, pr } = one;
+      out[c.id] = { pr, tree: at.repo.linked && !inUse([at.repo.top], w.machine, c.id) ? at.repo.top : null };
+    }
+    return out;
+  }
+
+  // The line that offers it. For a worktree, mt-worktree asks first: it says
+  // what would be lost.
+  offer(w, c, { pr, tree }) {
+    const how = layoutOptions().settled === false ? "close" : "settle";
+    const label = how === "close" ? "Close" : "Settle";
+    return h_flex()
+      .pt(3)
+      .gap(5)
+      .items_center()
+      .text_size(12)
+      .text_color(C.muted)
+      .child(svg(I("git-merge")).size(12).flex_none().text_color(C.merged))
+      .child(div().flex_1().min_w(0).truncate().child("Merged"))
+      .child(
+        this.button(`mt-merged-${c.id}`, tree ? `${label}…` : label, "", (cx) => {
+          if (!tree) return this.settle(w, c, cx);
+          const terminals = panes().filter((p) => p.tab === c.id && p.terminal).map((p) => p.terminal);
+          openOverlay({ mod: "mt-worktree", kind: "dialog", modal: true, frame: "none", width: 460, props: { folder: tree, machine: w.machine, tab: c.id, terminals, head: pr.head, merged: { number: pr.number, url: pr.url, how } } });
+        })
+          .flex_none()
+          .text_color(C.text)
+          .bg(C.chip),
+      )
+      .child(this.button(`mt-unmerged-${c.id}`, "", "x", () => this.answered(c)).flex_none().tooltip("Don't ask again"));
+  }
+
+  visit(url) {
+    const p = win()?.platform;
+    if (p === "windows") exec("explorer.exe", [url]);
+    else exec(p === "macos" ? "open" : "xdg-open", [url]);
+  }
+
+  // The agent a thread's button sends to: the focused one, else the one on the
+  // branch the badge is about, else the first.
+  agent(c, all = panes()) {
+    const mine = all.filter((p) => p.tab === c.id && p.terminal && p.status);
+    const lead = this.lead(c, all);
+    return mine.find((p) => p.focused) ?? mine.find((p) => p.branch === lead?.branch && p.cwd === lead?.cwd) ?? mine[0];
+  }
+
+  // Sends what is wrong to that agent, once, as it is now and not as it was
+  // when the badge was drawn.
+  tell(c, kind, cx) {
+    const at = this.branch(c);
+    const to = this.agent(c);
+    if (!at || !to || this.telling[c.id]) return;
+    this.telling[c.id] = kind;
+    delete this.said[c.id];
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let r = null;
+      let head = "";
+      try {
+        const { pr, failed } = await this.learn(at.key, at.cwd);
+        const where = { cwd: at.cwd, on: at.on };
+        head = pr?.head ?? "";
+        const still = pr?.state === "OPEN" && (kind === "failing" ? pr.failing.length > 0 : pr[kind]);
+        if (failed) r = { sent: false, why: "GitHub didn't answer. Try again." };
+        else if (!still) r = { sent: false, why: FIX[kind].over };
+        else {
+          const text =
+            kind === "failing"
+              ? composeFailing(pr, await failures(exec, pr, where, win()?.platform === "windows" && !at.on))
+              : kind === "changes"
+                ? composeReview(pr, await reviews(exec, pr, where))
+                : composeConflicts(pr);
+          r = await send(exec, to.terminal, text);
+        }
+      } catch (error) {
+        r = { sent: false, why: String(error?.message ?? error) };
+      }
+      delete this.telling[c.id];
+      const text = r.sent ? `Sent to ${to.program?.name ?? "the agent"}.` : r.sent === null ? `Couldn't tell if it arrived (${r.why}). Look in the thread before you send it again.` : `Not sent. ${r.why}`;
+      this.said[c.id] = { kind: r.sent ? kind : null, head, text, bad: !r.sent };
+      if (!r.sent && this.looking !== c.id) notify({ title: `${FIX[kind].label}: not sent`, body: text, level: "warning", action: { name: "pane.focus", args: { terminal: to.terminal } } });
       cx.notify();
     });
   }
 
-  badge(c, pr) {
-    const look = PR[pr.state] ?? PR.OPEN;
-    return h_flex()
+  // What the badge opens: everything about the pull request, and the buttons.
+  about(t, c, pr, all) {
+    const to = this.agent(c, all);
+    const several = all.filter((p) => p.tab === c.id && p.terminal && p.status).length > 1;
+    const busy = this.telling[c.id];
+    const said = this.said[c.id]?.head === pr.head || this.said[c.id]?.bad ? this.said[c.id] : null;
+    const look = (kind) => SIGNAL[kind] ?? { merged: PR.MERGED, closed: PR.CLOSED }[kind];
+    const facts = details(pr);
+    const press = (id, label, main, click) =>
+      div()
+        .id(id)
+        .px(9)
+        .py(4)
+        .rounded(R(7))
+        .cursor_pointer()
+        .bg(main ? t.accent : t.raised)
+        .text_color(main ? t.accent_foreground : t.foreground)
+        .hover((s) => s.opacity(0.85))
+        .on_click((_e, cx) => {
+          cx.stop_propagation();
+          click(cx);
+          cx.notify();
+        })
+        .child(label);
+    const fixes = to ? facts.filter((f) => FIX[f.kind]).map((f) => f.kind) : [];
+    return v_flex()
+      .id(`mt-about-${c.id}`)
+      .w(300)
+      .p(12)
+      .gap(8)
+      .text_size(12)
+      .text_color(t.muted)
+      .rounded(R(10))
+      .border(1)
+      .border_color(t.border)
+      .bg(t.popover)
+      .shadow_lg()
+      .on_click((_e, cx) => cx.stop_propagation())
+      .child(div().text_size(13).truncate().text_color(t.foreground).child(`#${pr.number} ${pr.title}`.trim()))
+      .child(
+        v_flex()
+          .gap(5)
+          .children(
+            facts.map((f) =>
+              v_flex()
+                .gap(2)
+                .child(
+                  h_flex()
+                    .gap(7)
+                    .items_center()
+                    .child(look(f.kind) ? svg(I(look(f.kind).icon)).size(13).flex_none().text_color(C[look(f.kind).color]) : div().w(13).flex_none())
+                    .child(div().flex_1().min_w(0).text_color(look(f.kind) ? t.foreground : t.muted).child(f.text)),
+                )
+                .when(f.kind === "failing", (el) =>
+                  el
+                    .children(
+                      pr.failing.slice(0, 4).map((x, i) =>
+                        div()
+                          .id(`mt-check-${c.id}-${i}`)
+                          .ml(20)
+                          .truncate()
+                          .when(/^https?:/.test(x.url), (el) =>
+                            el
+                              .cursor_pointer()
+                              .hover((s) => s.text_color(t.foreground))
+                              .on_click((_e, cx) => {
+                                cx.stop_propagation();
+                                this.visit(x.url);
+                              }),
+                          )
+                          .child(x.name),
+                      ),
+                    )
+                    .when(pr.failing.length > 4, (el) => el.child(div().ml(20).text_color(t.dim).child(`and ${pr.failing.length - 4} more`))),
+                ),
+            ),
+          ),
+      )
+      .child(
+        h_flex()
+          .flex_wrap()
+          .gap(6)
+          .children(
+            busy
+              ? [div().py(4).child(FIX[busy].busy)]
+              : fixes.map((kind, i) => {
+                  const sent = said?.kind === kind;
+                  return press(`mt-fix-${c.id}-${kind}`, sent ? `${FIX[kind].label} again` : FIX[kind].label, i === 0 && !said?.kind, (cx) => this.tell(c, kind, cx));
+                }),
+          )
+          .child(press(`mt-open-${c.id}`, "Open on GitHub", false, () => {
+            this.looking = null;
+            this.visit(pr.url);
+          })),
+      )
+      .when(Boolean(said) && !busy, (el) => el.child(div().line_height("17px").text_color(said.bad ? t.blocked : t.muted).child(said.text)))
+      .when(!busy && !said && fixes.length > 0, (el) => el.child(div().text_color(t.dim).child(`Goes to ${to.program?.name ?? "the agent"} in this thread${several ? `: ${to.name || to.title}` : ""}.`)))
+      .when(!to && facts.some((f) => FIX[f.kind]), (el) => el.child(div().text_color(t.dim).child("No agent runs in this thread.")));
+  }
+
+  badge(t, c, pr, all) {
+    const full = enabled("pr_status");
+    const look = (full && SIGNAL[signal(pr)]) || PR[pr.state] || PR.OPEN;
+    const badge = h_flex()
       .id(`mt-pr-${c.id}`)
       .flex_none()
       .gap(3)
       .items_center()
-      .text_color(C[look.color])
+      .text_color(full && pr.draft && !signal(pr) ? C.dim : C[look.color])
       .cursor_pointer()
       .hover((s) => s.opacity(0.8))
       .on_click((_e, cx) => {
         cx.stop_propagation();
-        const p = win()?.platform;
-        if (p === "windows") exec("explorer.exe", [pr.url]);
-        else exec(p === "macos" ? "open" : "xdg-open", [pr.url]);
+        if (!full) this.visit(pr.url);
       })
+      .when(full && this.looking !== c.id, (el) => el.tooltip(details(pr).map((f) => f.text).join(", ")))
       .child(svg(I(look.icon)).size(12))
       .child(`#${pr.number}`);
+    if (!full) return badge;
+    return Popover.new(`mt-about-pr-${c.id}`)
+      .anchor("top_right")
+      .open(this.looking === c.id)
+      .on_open_change((open, cx) => {
+        this.looking = open ? c.id : null;
+        if (open && this.said[c.id]?.bad) delete this.said[c.id];
+        // What it says should be true now.
+        const at = open && this.branch(c);
+        if (at && Date.now() - (this.prs[at.key]?.at ?? 0) > PR_AGAIN) this.queue.set(at.key, at.cwd);
+        cx.notify();
+      })
+      .trigger(badge)
+      .content(this.about(t, c, pr, all));
   }
 
   // None with the option "pinned" off; they are kept for when it is on again.
@@ -651,7 +938,7 @@ export default class Threads extends View {
       .child(`${running}/${helpers.length}`);
   }
 
-  row(t, r, all) {
+  row(t, r, all, offers) {
     const { w, c, cut } = r;
     const mine = all.filter((p) => p.tab === c.id && p.terminal);
     const lead = mine.find((p) => p.focused) ?? mine.find((p) => p.program?.agent) ?? mine[0];
@@ -661,7 +948,7 @@ export default class Threads extends View {
     const helpers = this.helpers(mine, all);
     // Folded, one that needs you still shows.
     const listed = this.unfolded[c.id] ? helpers : helpers.filter((a) => a.state === "blocked");
-    const pr = this.pr(lead?.cwd, lead?.branch, w.machine);
+    const pr = this.pr(c, all);
     const here = w.active && c.active;
     const hovered = this.hover === c.id;
     const pinned = this.pins().includes(c.id);
@@ -703,7 +990,7 @@ export default class Threads extends View {
     const facts = (el) =>
       el
         .when(helpers.length > 0, (el) => el.child(this.count(c, helpers)))
-        .when(Boolean(pr), (el) => el.child(this.badge(c, pr)))
+        .when(Boolean(pr), (el) => el.child(this.badge(t, c, pr, all)))
         .when(Boolean(model) && !line, (el) => el.child(div().flex_none().child(model)))
         .children(icons);
     const fresh = this.fresh[c.id];
@@ -764,7 +1051,7 @@ export default class Threads extends View {
               .child(threadName(c, lead?.program)),
           )
           // Hovered, the buttons need the room; the pull request and the subagents are to click.
-          .when(line, (el) => (hovered ? el.when(helpers.length > 0, (el) => el.child(this.count(c, helpers))).when(Boolean(pr), (el) => el.child(this.badge(c, pr))) : facts(el)))
+          .when(line, (el) => (hovered ? el.when(helpers.length > 0, (el) => el.child(this.count(c, helpers))).when(Boolean(pr), (el) => el.child(this.badge(t, c, pr, all))) : facts(el)))
           .when(pinned && !hovered, (el) => el.child(svg(I("pin")).size(12).flex_none().text_color(C.dim)))
           .child(div().flex_none().child(right)),
       )
@@ -787,6 +1074,7 @@ export default class Threads extends View {
         ),
       )
       .when(listed.length > 0, (el) => el.child(v_flex().pt(3).pl(8).children(listed.map((a) => this.helper(c, a)))))
+      .when(Boolean(offers[c.id]), (el) => el.child(this.offer(w, c, offers[c.id])))
       .when(this.snoozing === c.id, (el) =>
         el.child(
           h_flex()
@@ -866,7 +1154,8 @@ export default class Threads extends View {
     const place = (r) => (r.c.settled ? "settled" : this.asleep(r.c) ? "snoozed" : pins.includes(r.c.id) ? "pinned" : needs(r) ? "needs" : cut(r) ? "interrupted" : busy(r) ? "working" : "active");
     this.notice(every.map((r) => ({ id: r.c.id, status: r.c.status, place: place(r) })), cx);
 
-    const draw = (r) => this.row(t, r, all);
+    const offers = this.offers(every, all);
+    const draw = (r) => this.row(t, r, all, offers);
     const tool = (id, icon, label, onClick) =>
       h_flex()
         .id(id)

@@ -7,7 +7,7 @@
 //
 // Call paint() first in render(): it reads the look, and C and R follow.
 
-import { theme, layoutOptions, spaces, panes, shared, setShared } from "herdr";
+import { theme, layoutOptions, spaces, panes, shared, setShared, exec } from "herdr";
 
 const CORNERS = { round: 1, subtle: 0.5, square: 0 };
 const alpha = (color, aa) => color.slice(0, 7) + aa;
@@ -74,6 +74,21 @@ export function inUse(folders, machine, tab) {
   return spaces()
     .filter((s) => (s.machine ?? null) === (machine ?? null))
     .some((s) => s.tabs.some((c) => c.id !== tab && (inside(s.folder) || all.some((p) => p.tab === c.id && inside(p.cwd)))));
+}
+
+/** Whether a folder is no longer there. Not when that can't be told: its
+ *  machine may be away. */
+export async function gone(folder, machine) {
+  const r = await exec("test", ["-d", folder], { on: machine, timeout: 10e3 }).catch(() => null);
+  return r?.code === 1;
+}
+
+/** Drops a thread's pin and snooze, as it is settled or closed. */
+export function forget(id) {
+  const pins = shared("mt.pins") ?? [];
+  if (pins.includes(id)) setShared("mt.pins", pins.filter((p) => p !== id));
+  const { [id]: snoozed, ...rest } = shared("mt.snoozed") ?? {};
+  if (snoozed) setShared("mt.snoozed", rest);
 }
 
 const MAX_NAME = 48;

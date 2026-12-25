@@ -13,6 +13,7 @@ All your Claude Code and Codex threads in one place, for the [Herdr](https://her
 - **Filter**: with two or more projects open, show the threads of just one.
 - **Search**: find any past conversation by what was said, read it beside the list, and resume it. More below.
 - **Notes on diffs**: click a line in the Diff panel, write what you think, and send all your notes to the thread's agent at once. More below.
+- **Pull requests**: a thread on a branch with a pull request shows its number and what matters most about it, like failing checks or conflicts. Send the problem to its agent with a click, and clean up once it's merged. More below.
 - **Threads settings**: the sliders at the bottom of the sidebar. Turn the Settled and Working shelves on or off, turn on pinned threads, choose how much is animated, and change the look. With settled threads off, Settle becomes Close, which ends the thread and its terminals.
 - **Colours**: in Threads settings, choose a preset, or **Customize** to make your own with a colour wheel. Trying a preset keeps your own colours under **Custom**.
 
@@ -20,7 +21,7 @@ All your Claude Code and Codex threads in one place, for the [Herdr](https://her
 
 ## Install
 
-Requires Herdr, `git` and `python3`. Add `gh` for pull requests and, on Linux, `wl-clipboard` or `xclip` to paste images.
+Requires Herdr, `git` and `python3`. Add [`gh`](https://cli.github.com), signed in, for pull requests and, on Linux, `wl-clipboard` or `xclip` to paste images.
 
 ```sh
 git clone git@github.com:ReeceRose/herdr-threads.git
@@ -78,9 +79,31 @@ Open the panel on the right (**Files and changes**, at the top) and its **Diff**
 
 Turn off **Notes on diffs** in Threads settings to only read. Notes you had come back when you turn it on again.
 
+## Pull requests
+
+The number beside a thread shows one thing, the first of these that is true:
+
+1. It has conflicts.
+2. Checks are failing.
+3. Changes are requested.
+4. Checks are still running.
+5. It's ready to merge, by the repo's own rules.
+
+Otherwise it only shows that it's open, a draft (grey), merged or closed. Point at it for everything at once, or click it for the details, the names of the failing checks and these buttons:
+
+- **Fix CI** sends the thread's agent the names of the failing checks, and the part of their logs where they failed. Logs come from GitHub Actions; for other checks it sends the link.
+- **Resolve conflicts** asks it to bring in the base branch.
+- **Send review** sends the review comments nobody has resolved.
+
+Logs and comments are marked as quoted, so the agent can tell them from what you ask. Nothing is sent until you click. If two agents share the thread, the one you're in gets it, and the details say which.
+
+Once a pull request is merged and its agent has stopped, a line under the thread offers to settle it, once. If the thread has a worktree to itself, you can delete that too. It first says what would be lost, and which commits aren't pushed. With settled threads off, it offers to close the thread instead.
+
+It asks GitHub every few minutes, more often while checks run, and not while the window is hidden. **Pull request status** and **Offer to settle merged threads** in Threads settings turn these off.
+
 ## Worktrees
 
-Closing the last thread in a worktree, with its Close button in the sidebar, asks whether to keep or delete the worktree. Keep is the default. Before you delete, it says what would be lost: uncommitted changes, commits on no branch and ignored files such as `.env`. The branch always stays.
+Closing the last thread in a worktree, with its Close button in the sidebar, asks whether to keep or delete the worktree. Keep is the default. Before you delete, it says what would be lost: uncommitted changes, commits on no branch and ignored files such as `.env`. It also says how many commits aren't pushed. The branch always stays. If the worktree is already deleted, it doesn't ask.
 
 Turn off **Ask about leftover worktrees** in Threads settings to always keep them, with only a notification.
 
@@ -91,6 +114,8 @@ Search only reads your conversations. Its index stays on your computer, in `~/.c
 Images you attach to a new thread are copied to `~/.config/herdr-app/data/mt-new/images`, or to `~/.cache/herdr-threads/images` on another machine. Removing one from the message deletes its copy. The rest are deleted after 3 days: here the next time you open New thread, on another machine the next time you send it an image. An unsent draft keeps its images until you send or clear it. Past conversations you add with `@` are written to the same folders when you start the thread, and deleted the same way.
 
 Notes on diffs are kept in `~/.config/herdr-app/shared.json`, with the lines they are on, until you send or delete them.
+
+Pull requests are read with your own `gh`. Logs and review comments are only fetched when you click to send them, and go to that thread's agent. Which pull requests were offered is kept in `~/.config/herdr-app/shared.json`.
 
 ## Development
 

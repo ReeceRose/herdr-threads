@@ -9,8 +9,9 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { spaces, panes, run, shared, exec, home, layout } from "herdr";
+import { spaces, panes, run, shared, exec, home, layout, window as win } from "herdr";
 import { C, R, paint } from "./ui.js";
+import { pullRequest } from "./pull.js";
 
 // The command that opens a folder in your editor.
 const EDITOR = ["code"];
@@ -91,7 +92,8 @@ export default class Details extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        for (const [cmd, args] of steps) {
+        if (typeof steps === "function") this.note = await steps({ cwd: root, on });
+        else for (const [cmd, args] of steps) {
           const r = await exec(cmd, args, { cwd: root, on });
           if (r.code !== 0) {
             this.note = (r.stderr || r.stdout || `${cmd} failed`).trim().split("\n").pop();
@@ -105,6 +107,12 @@ export default class Details extends View {
       this.refresh(cx);
       cx.notify();
     });
+  }
+
+  visit(url) {
+    const p = win()?.platform;
+    if (p === "windows") exec("explorer.exe", [url]);
+    else exec(p === "macos" ? "open" : "xdg-open", [url]);
   }
 
   commit(cx) {
@@ -243,7 +251,7 @@ export default class Details extends View {
               .gap(6)
               .child(this.small("td-commit", "Commit", (_e, cx) => this.commit(cx), Boolean(changed)))
               .child(this.small("td-push", "Push", (_e, cx) => this.act(cx, "Push", [["git", ["push", "-u", "origin", "HEAD"]]]), !changed && (g.ahead > 0 || !g.upstream)))
-              .child(this.small("td-pr", "Pull request", (_e, cx) => this.act(cx, "Pull request", [["gh", ["pr", "create", "--fill", "--web"]]]), !changed)),
+              .child(this.small("td-pr", "Pull request", (_e, cx) => this.act(cx, "Pull request", (at) => pullRequest(exec, (url) => this.visit(url), at)), !changed)),
           )
           .when(Boolean(this.note), (el) => el.child(div().px(8).pt(4).text_size(11).text_color(C.del).child(this.note))),
       );
